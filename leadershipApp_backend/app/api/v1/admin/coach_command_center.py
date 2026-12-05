@@ -12,6 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies.auth import require_admin
 from app.core.events import DomainEvent, get_event_bus
 from app.core.outbox import OutboxRelay
+from app.core.state_machines import (
+    InvalidStateTransitionError,
+    validate_client_goal_state,
+    validate_client_goal_transition,
+)
 from app.db.session import get_db
 from app.models.client_goal import ClientGoal
 from app.models.client_memory_event import ClientMemoryEvent
@@ -98,6 +103,7 @@ async def get_client_dossier(
             source_type=g.source_type,
             source_id=g.source_id,
             evidence_log=g.evidence_log or [],
+            version=g.version or 1,
             created_at=g.created_at,
             updated_at=g.updated_at,
         )
@@ -240,6 +246,7 @@ async def create_client_goal(
         readiness_stage=request.readiness_stage,
         source_type="admin_manual",
         source_id=f"admin_{current_admin.id}",
+        version=1,
         evidence_log=[{
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "admin_name": current_admin.full_name,
@@ -271,6 +278,7 @@ async def create_client_goal(
         source_type=new_goal.source_type,
         source_id=new_goal.source_id,
         evidence_log=new_goal.evidence_log or [],
+        version=new_goal.version or 1,
         created_at=new_goal.created_at,
         updated_at=new_goal.updated_at,
     )
@@ -296,14 +304,34 @@ async def update_client_goal(
     if not goal:
         raise HTTPException(status_code=404, detail="Goal not found")
 
+    current_version = goal.version or 1
+    if request.expected_version is not None and current_version != request.expected_version:
+        raise HTTPException(
+            status_code=409,
+            detail="Goal was modified concurrently; refresh and retry.",
+        )
+
+    next_status = request.status if request.status is not None else goal.status
+    next_readiness = (
+        request.readiness_stage
+        if request.readiness_stage is not None
+        else goal.readiness_stage
+    )
+    try:
+        if request.status is not None:
+            validate_client_goal_transition(goal.status, next_status)
+        next_status, next_readiness = validate_client_goal_state(next_status, next_readiness)
+    except InvalidStateTransitionError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     if request.title is not None:
         goal.title = request.title
     if request.description is not None:
         goal.description = request.description
     if request.status is not None:
-        goal.status = request.status
+        goal.status = next_status
     if request.readiness_stage is not None:
-        goal.readiness_stage = request.readiness_stage
+        goal.readiness_stage = next_readiness
     if request.evidence_quote:
         ev_log = list(goal.evidence_log or [])
         ev_log.append({
@@ -313,6 +341,7 @@ async def update_client_goal(
         })
         goal.evidence_log = ev_log
 
+    goal.version = current_version + 1
     goal.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(goal)
@@ -327,6 +356,7 @@ async def update_client_goal(
         source_type=goal.source_type,
         source_id=goal.source_id,
         evidence_log=goal.evidence_log or [],
+        version=goal.version or 1,
         created_at=goal.created_at,
         updated_at=goal.updated_at,
     )

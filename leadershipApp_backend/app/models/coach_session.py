@@ -33,6 +33,8 @@ class CoachSession(Base):
     processing_status = Column(
         String(50), default="queued", nullable=False, index=True
     )  # queued, transcribing, extracting, indexing, completed, failed
+    processing_heartbeat = Column(DateTime(timezone=True), nullable=True, index=True)
+    attempt_count = Column(Integer, default=0, nullable=False)
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(

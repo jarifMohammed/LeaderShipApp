@@ -20,6 +20,20 @@ class AgreementRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_latest_acceptance(
+        self,
+        db: AsyncSession,
+        *,
+        user_id: int,
+    ) -> AgreementAcceptance | None:
+        result = await db.execute(
+            select(AgreementAcceptance)
+            .where(AgreementAcceptance.user_id == user_id)
+            .order_by(AgreementAcceptance.accepted_at.desc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def accept(
         self,
         db: AsyncSession,

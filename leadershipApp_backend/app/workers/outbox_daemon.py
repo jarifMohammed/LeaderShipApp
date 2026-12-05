@@ -14,11 +14,13 @@ from datetime import datetime, timezone
 import logging
 import signal
 import sys
+import time
 from typing import Any, Dict, Optional
 
 from app.core.events import EventBusProtocol, get_event_bus
 from app.core.outbox import OutboxRelay, get_outbox_wake_event
 from app.db.database import AsyncSessionLocal
+from app.workers.coaching_workers import recover_stuck_coach_sessions
 
 logger = logging.getLogger("app.workers.outbox_daemon")
 
@@ -31,12 +33,14 @@ class OutboxDaemon:
         max_poll_interval: float = 5.0,
         backoff_factor: float = 1.5,
         event_bus: Optional[EventBusProtocol] = None,
+        sweeper_interval: float = 60.0,
     ):
         self.batch_size = batch_size
         self.min_poll_interval = min_poll_interval
         self.max_poll_interval = max_poll_interval
         self.backoff_factor = backoff_factor
         self.event_bus = event_bus
+        self.sweeper_interval = sweeper_interval
 
         self.current_poll_interval = min_poll_interval
         self._running = False
@@ -46,6 +50,7 @@ class OutboxDaemon:
         self.total_published = 0
         self.total_polls = 0
         self.started_at: Optional[datetime] = None
+        self._last_sweeper_run: float = time.monotonic()
 
     async def run(self) -> None:
         """Main daemon execution loop."""
@@ -72,6 +77,15 @@ class OutboxDaemon:
                         event_bus=bus,
                         limit=self.batch_size,
                     )
+                    if (time.monotonic() - self._last_sweeper_run) >= self.sweeper_interval:
+                        self._last_sweeper_run = time.monotonic()
+                        recovered, dead_lettered = await recover_stuck_coach_sessions(session)
+                        if recovered or dead_lettered:
+                            logger.info(
+                                "CoachSession sweeper recovered=%d dead_lettered=%d",
+                                recovered,
+                                dead_lettered,
+                            )
             except Exception as exc:
                 logger.exception("OutboxDaemon encounter error during polling: %s", exc)
                 published_count = 0

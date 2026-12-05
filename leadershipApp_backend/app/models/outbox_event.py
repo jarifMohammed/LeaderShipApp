@@ -18,6 +18,7 @@ class OutboxEvent(Base):
         String(50), default="pending", nullable=False, index=True
     )  # pending, published, failed
     retry_count = Column(Integer, default=0, nullable=False)
+    next_retry_at = Column(DateTime(timezone=True), nullable=True, index=True)
     created_at = Column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )

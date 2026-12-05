@@ -42,6 +42,7 @@ graphify-out/
 /tier_1_engineering_ai_platform_readiness_roadmap.md
 /Architecture.md
 /HOSTINGER_VPS_DEPLOYMENT_AND_MONITORING.md
+/frontend_implicit_state_machines_solutions.md
 
 # Excluded backend notes, local storage & artifacts
 /leadershipApp_backend/systemdesign.md

@@ -7,6 +7,8 @@ from app.services.chat_history_service import ChatHistoryService
 from app.core.llm import LLMService
 from app.core.config import settings
 from app.core.cache import cache_get, cache_set, make_cache_key
+from app.core.circuit_breaker import CircuitBreaker, CircuitOpenError, qdrant_circuit_breaker
+from app.core.state_machines import COACHING_STAGE_TO_GROW
 from app.schemas.coaching import CoachingSummaryData, CoachingWorkingState
 from app.services.coaching_memory_service import CoachingMemoryService, WorkingStateExtractionError, EVIDENCE_EXTRACTION_PROMPT, TURN_ASSESSMENT_PROMPT
 from app.services.coaching_policy_service import CoachingPolicyService
@@ -91,13 +93,14 @@ Safety:
 
 
 class WorkflowNodes:
-    def __init__(self):
+    def __init__(self, rag_circuit_breaker: Optional[CircuitBreaker] = None):
         self.embedding_service = EmbeddingService()
         self.vector_store = VectorStore()
         self.chat_history_service = ChatHistoryService()
         self.llm_service = LLMService()
         self.coaching_memory_service = CoachingMemoryService(self.llm_service)
         self.document_service = DocumentService()
+        self.rag_circuit_breaker = rag_circuit_breaker or qdrant_circuit_breaker
 
     async def retrieve_data(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """Retrieve history, resolve follow-up intent, and search knowledge sources."""
@@ -214,11 +217,22 @@ class WorkflowNodes:
         state = await self.query_rewriting(state)
         t_retrieval_0 = time.monotonic()
         rag_degraded = False
+        rag_breaker = getattr(self, "rag_circuit_breaker", qdrant_circuit_breaker)
         try:
-            retrieved_docs = await asyncio.wait_for(
-                self._fetch_documents(state["rewritten_query"], int(user_id)),
+            retrieved_docs = await rag_breaker.call(
+                self._fetch_documents,
+                state["rewritten_query"],
+                int(user_id),
                 timeout=2.5,
             )
+        except CircuitOpenError as exc:
+            logger.warning(
+                "Qdrant circuit breaker OPEN for user %s: %s (failing fast with degraded RAG)",
+                user_id,
+                exc,
+            )
+            retrieved_docs = []
+            rag_degraded = True
         except (asyncio.TimeoutError, Exception) as exc:
             logger.warning(
                 "Qdrant vector retrieval timed out or failed for user %s: %s (continuing with degraded RAG)",
@@ -375,23 +389,26 @@ class WorkflowNodes:
                 )
         decision = CoachingPolicyService.enforce(working_state)
 
-        # Socratic Non-Directive Guard Assessment
+        # Socratic Non-Directive Guard Assessment (GROW stage unified 1-to-1 with CoachingPolicyService)
         user_msg = state.get("message", "")
         t_guard_0 = time.monotonic()
-        guard_result = self._evaluate_socratic_guard(user_msg, working_state)
+        guard_result = self._evaluate_socratic_guard(user_msg, decision)
+        authoritative_grow_stage = COACHING_STAGE_TO_GROW.get(
+            decision.coaching_stage, guard_result["socratic_stage"]
+        )
         guard_latency_ms = (time.monotonic() - t_guard_0) * 1000.0
 
         trace.record_socratic_guard(
             user_message=user_msg,
             seeks_direct_solution=guard_result["seeks_direct_solution"],
-            socratic_stage=guard_result["socratic_stage"],
+            socratic_stage=authoritative_grow_stage,
             latency_ms=guard_latency_ms,
         )
 
         state["seeks_direct_solution"] = guard_result["seeks_direct_solution"]
-        state["socratic_coaching_stage"] = guard_result["socratic_stage"]
+        state["socratic_coaching_stage"] = authoritative_grow_stage
         state["metadata"]["seeks_direct_solution"] = guard_result["seeks_direct_solution"]
-        state["metadata"]["socratic_coaching_stage"] = guard_result["socratic_stage"]
+        state["metadata"]["socratic_coaching_stage"] = authoritative_grow_stage
 
         state["working_state"] = decision.model_dump()
         state["metadata"]["coaching_stage"] = decision.coaching_stage
@@ -410,7 +427,7 @@ class WorkflowNodes:
             "enforced_stage": decision.coaching_stage,
             "enforced_move": decision.next_coaching_move,
             "seeks_direct_solution": guard_result["seeks_direct_solution"],
-            "socratic_coaching_stage": guard_result["socratic_stage"],
+            "socratic_coaching_stage": authoritative_grow_stage,
             "source_turn_count": state.get("source_turn_count", 0),
             "extraction_failure": state.get("extraction_failure"),
             "assessment_failure": state.get("assessment_failure"),

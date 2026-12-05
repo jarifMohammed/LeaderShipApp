@@ -24,6 +24,7 @@ class ClientGoal(Base):
     source_type = Column(String(50), default="ai_chat", nullable=False)  # ai_chat, coach_session, admin_manual
     source_id = Column(String(255), nullable=True)
     evidence_log = Column(JSON_TYPE, default=list, nullable=False)
+    version = Column(Integer, default=1, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
         DateTime(timezone=True),

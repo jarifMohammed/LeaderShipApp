@@ -1,13 +1,14 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.events import DomainEvent, EventBusProtocol, get_event_bus
+from app.core.state_machines import transition_outbox_event
 from app.models.outbox_event import OutboxEvent
 
 logger = logging.getLogger(__name__)
@@ -65,11 +66,15 @@ class OutboxRelay:
         Marks successfully published events as 'published'.
         """
         bus = event_bus or get_event_bus()
+        now = datetime.now(timezone.utc)
 
         # Concurrency-safe row-level lock: skips already locked rows across competing worker processes
         stmt = (
             select(OutboxEvent)
-            .where(OutboxEvent.status == "pending")
+            .where(
+                OutboxEvent.status == "pending",
+                or_(OutboxEvent.next_retry_at.is_(None), OutboxEvent.next_retry_at <= now),
+            )
             .order_by(OutboxEvent.created_at.asc())
             .limit(limit)
             .with_for_update(skip_locked=True)
@@ -89,21 +94,29 @@ class OutboxRelay:
             try:
                 success = await bus.publish(domain_event)
                 if success:
-                    ev.status = "published"
-                    ev.published_at = datetime.now(timezone.utc)
+                    transition_outbox_event(ev, "published")
                     published_count += 1
                 else:
-                    ev.retry_count += 1
-                    if ev.retry_count >= 5:
-                        ev.status = "failed"
+                    OutboxRelay._schedule_retry_or_fail(ev)
             except Exception as e:
                 logger.exception("Failed to publish outbox event %s (%s): %s", ev.id, ev.event_type, e)
-                ev.retry_count += 1
-                if ev.retry_count >= 5:
-                    ev.status = "failed"
+                OutboxRelay._schedule_retry_or_fail(ev)
 
         if events:
             await db.commit()
 
         return published_count
+
+    @staticmethod
+    def _schedule_retry_or_fail(ev: OutboxEvent) -> None:
+        ev.retry_count += 1
+        if ev.retry_count >= 5:
+            transition_outbox_event(ev, "failed")
+        else:
+            backoff = timedelta(seconds=2 ** ev.retry_count)
+            transition_outbox_event(
+                ev,
+                "pending",
+                next_retry_at=datetime.now(timezone.utc) + backoff,
+            )
 

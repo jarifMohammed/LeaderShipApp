@@ -2,7 +2,9 @@ import hashlib
 import hmac
 import logging
 import secrets
+import uuid
 from datetime import datetime, timedelta
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.concurrency import run_in_threadpool
@@ -89,6 +91,7 @@ async def _get_reset_record(
     if (
         not reset_code
         or reset_code.used_at is not None
+        or getattr(reset_code, "is_consumed", False)
         or reset_code.expires_at <= now
         or reset_code.attempt_count >= settings.PASSWORD_RESET_MAX_ATTEMPTS
     ):
@@ -111,7 +114,12 @@ async def _validate_reset_code(
     return now
 
 
-async def _issue_tokens(db: AsyncSession, user) -> TokenResponse:
+async def _issue_tokens(
+    db: AsyncSession,
+    user,
+    *,
+    family_id: Optional[str] = None,
+) -> TokenResponse:
     acceptance = await agreement_repo.get_acceptance(
         db,
         user_id=user.id,
@@ -123,6 +131,7 @@ async def _issue_tokens(db: AsyncSession, user) -> TokenResponse:
         RefreshToken(
             user_id=user.id,
             token_hash=_token_hash(refresh_token),
+            family_id=family_id or str(uuid.uuid4()),
             expires_at=datetime.utcnow()
             + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
         ),
@@ -259,8 +268,13 @@ async def reset_password(
     if reset_code.verified_at is None:
         raise _invalid_reset_code()
 
+    consumed = await password_reset_code_repo.consume(db, reset_code, now)
+    if consumed is False:
+        raise _invalid_reset_code()
+
     user.hashed_password = has_password(request.new_password)
-    await password_reset_code_repo.consume(db, reset_code, now)
+    current_tv = getattr(user, "token_version", 1)
+    user.token_version = (current_tv if isinstance(current_tv, int) else 1) + 1
     await refresh_token_repo.revoke_all_for_user(db, user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -270,11 +284,31 @@ async def refresh_tokens(
     request: RefreshTokenRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    stored_token = await refresh_token_repo.get_active_by_hash(
-        db,
-        _token_hash(request.refresh_token),
-    )
-    if not stored_token or stored_token.expires_at <= datetime.utcnow():
+    token_hash = _token_hash(request.refresh_token)
+    stored_token = await refresh_token_repo.get_active_by_hash(db, token_hash)
+    if not stored_token:
+        replayed = await refresh_token_repo.get_by_hash(db, token_hash)
+        if isinstance(replayed, RefreshToken) and replayed.revoked_at is not None:
+            logger.warning(
+                "Refresh token reuse detected for user_id=%s family_id=%s; revoking family",
+                replayed.user_id,
+                replayed.family_id,
+            )
+            if replayed.family_id:
+                await refresh_token_repo.revoke_family(db, replayed.family_id)
+            else:
+                await refresh_token_repo.revoke_all_for_user(db, replayed.user_id)
+            compromised_user = await user_repo.get_by_id(db, replayed.user_id)
+            if compromised_user is not None:
+                current_tv = getattr(compromised_user, "token_version", 1)
+                compromised_user.token_version = (current_tv if isinstance(current_tv, int) else 1) + 1
+                await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid refresh token",
+        )
+
+    if stored_token.expires_at <= datetime.utcnow():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid refresh token",
@@ -288,6 +322,8 @@ async def refresh_tokens(
         )
 
     await refresh_token_repo.revoke(db, stored_token)
+    if stored_token.family_id:
+        return await _issue_tokens(db, user, family_id=stored_token.family_id)
     return await _issue_tokens(db, user)
 
 

@@ -2,13 +2,15 @@ import asyncio
 import json
 import logging
 import uuid
+from enum import Enum
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, field_validator
 
-from app.api.dependencies.auth import require_current_agreement
+from app.api.dependencies.auth import require_chat_agreement, require_current_agreement
+from app.core.agreements import CURRENT_AGREEMENT_VERSION
 from app.models.user import User
 from app.services.chat_history_service import ChatHistoryService
 from app.workflows.chat_workflow import ChatWorkflow, get_chat_workflow
@@ -72,9 +74,14 @@ class MessageResponse(BaseModel):
 @router.post("/", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,
-    current_user: User = Depends(require_current_agreement),
+    current_user: User = Depends(require_chat_agreement),
+    http_request: Request = None,
+    response: Response = None,
 ):
     workflow = get_chat_workflow()
+    agreement_update_required = bool(
+        getattr(getattr(http_request, "state", None), "agreement_update_required", False)
+    )
 
     # Per-conversation atomic concurrency lock
     lock_target = request.conversation_id or f"user_{current_user.id}_new"
@@ -87,14 +94,23 @@ async def chat(
         )
 
     if request.stream:
+        stream_headers = {
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+        if agreement_update_required:
+            stream_headers["X-Agreement-Update-Required"] = CURRENT_AGREEMENT_VERSION
         return StreamingResponse(
-            _stream_response(workflow, current_user, request, lock=conv_lock),
+            _stream_response(
+                workflow,
+                current_user,
+                request,
+                lock=conv_lock,
+                http_request=http_request,
+            ),
             media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
+            headers=stream_headers,
         )
 
     try:
@@ -103,12 +119,18 @@ async def chat(
             message=request.message,
             conversation_id=request.conversation_id,
         )
+        metadata = dict(result.get("metadata", {}))
+        if agreement_update_required:
+            metadata["agreement_update_required"] = True
+            metadata["required_agreement_version"] = CURRENT_AGREEMENT_VERSION
+            if response is not None:
+                response.headers["X-Agreement-Update-Required"] = CURRENT_AGREEMENT_VERSION
 
         return ChatResponse(
             response=result["response"],
             conversation_id=result["conversation_id"],
-            message_id=result.get("metadata", {}).get("message_id", ""),
-            metadata=result.get("metadata", {}),
+            message_id=metadata.get("message_id", ""),
+            metadata=metadata,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -122,19 +144,33 @@ async def chat(
         await conv_lock.release()
 
 
+class StreamState(str, Enum):
+    CONNECTING = "connecting"
+    STREAMING = "streaming"
+    DISCONNECTED = "disconnected"
+    ERROR = "error"
+    TERMINAL = "terminal"
+
+
 async def _stream_response(
     workflow: ChatWorkflow,
     current_user: User,
     request: ChatRequest,
     heartbeat_interval: float = 15.0,
     lock: Optional[ConversationLock] = None,
+    http_request: Optional[Request] = None,
 ):
+    stream_state = StreamState.CONNECTING
+    stream_aiter = None
+    fetch_task: Optional[asyncio.Task] = None
+
     try:
         stream_aiter = workflow.process_message_stream(
             user_id=str(current_user.id),
             message=request.message,
             conversation_id=request.conversation_id,
         ).__aiter__()
+        stream_state = StreamState.STREAMING
 
         while True:
             fetch_task = asyncio.create_task(stream_aiter.__anext__())
@@ -143,16 +179,30 @@ async def _stream_response(
                 if done:
                     try:
                         event = fetch_task.result()
+                        fetch_task = None
                         yield f"data: {event}\n\n"
                     except StopAsyncIteration:
+                        fetch_task = None
+                        stream_state = StreamState.TERMINAL
                         yield "data: [DONE]\n\n"
                         return
                     break
-                else:
-                    # Keep-alive heartbeat comment to prevent proxy / load balancer idle timeouts
-                    yield ": ping\n\n"
+                if http_request is not None and await http_request.is_disconnected():
+                    stream_state = StreamState.DISCONNECTED
+                    logger.info(
+                        "SSE client disconnected for user %s in conversation %s",
+                        current_user.id,
+                        request.conversation_id or "new",
+                    )
+                    return
+                # Keep-alive heartbeat comment to prevent proxy / load balancer idle timeouts
+                yield ": ping\n\n"
 
+    except (asyncio.CancelledError, GeneratorExit):
+        stream_state = StreamState.DISCONNECTED
+        raise
     except Exception as e:
+        stream_state = StreamState.ERROR
         logger.exception(
             "Chat stream failed while streaming a response for user %s in conversation %s: %s",
             current_user.id,
@@ -164,10 +214,20 @@ async def _stream_response(
             f"{json.dumps({'type': 'error', 'content': 'The chat service is temporarily unavailable. Please try again.'})}"
             "\n\n"
         )
+        stream_state = StreamState.TERMINAL
         yield "data: [DONE]\n\n"
     finally:
+        if fetch_task is not None and not fetch_task.done():
+            fetch_task.cancel()
+            await asyncio.gather(fetch_task, return_exceptions=True)
+        if stream_aiter is not None and hasattr(stream_aiter, "aclose"):
+            try:
+                await stream_aiter.aclose()
+            except Exception:
+                pass
         if lock:
             await lock.release()
+        logger.debug("SSE stream closed in state=%s", stream_state.value)
 
 
 @router.get("/conversations", response_model=List[ConversationResponse])

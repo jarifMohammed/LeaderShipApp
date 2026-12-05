@@ -98,6 +98,8 @@ async def change_password(
         )
 
     current_user.hashed_password = has_password(request.new_password)
+    current_tv = getattr(current_user, "token_version", 1)
+    current_user.token_version = (current_tv if isinstance(current_tv, int) else 1) + 1
     await db.flush()
     await refresh_token_repo.revoke_all_for_user(db, current_user.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

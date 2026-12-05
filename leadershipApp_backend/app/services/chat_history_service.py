@@ -1,5 +1,6 @@
 from sqlalchemy import select, func, case
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.state_machines import transition_summary_status
 from app.db.database import AsyncSessionLocal
 from app.models.conversation import Conversation
 from app.models.message import Message
@@ -290,7 +291,7 @@ class ChatHistoryService:
                 for field, value in values.items():
                     setattr(record, field, value)
                 record.source_turn_count = source_turn_count
-                record.generation_status = "current"
+                transition_summary_status(record, "current")
             else:
                 db.add(
                     CoachingSummary(
@@ -322,7 +323,7 @@ class ChatHistoryService:
             )
             record = result.scalar_one_or_none()
             if record:
-                record.generation_status = "stale"
+                transition_summary_status(record, "stale")
             else:
                 db.add(
                     CoachingSummary(
@@ -330,6 +331,37 @@ class ChatHistoryService:
                         user_id=int(user_id),
                         source_turn_count=source_turn_count,
                         generation_status="stale",
+                    )
+                )
+            await db.commit()
+
+    async def mark_summary_failed(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        source_turn_count: int = 0,
+    ) -> None:
+        parsed_conversation_id = self._parse_conversation_id(conversation_id)
+        if parsed_conversation_id is None:
+            return
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(
+                select(CoachingSummary).where(
+                    CoachingSummary.conversation_id == parsed_conversation_id,
+                    CoachingSummary.user_id == int(user_id),
+                )
+            )
+            record = result.scalar_one_or_none()
+            if record:
+                transition_summary_status(record, "failed")
+            else:
+                db.add(
+                    CoachingSummary(
+                        conversation_id=parsed_conversation_id,
+                        user_id=int(user_id),
+                        source_turn_count=source_turn_count,
+                        generation_status="failed",
                     )
                 )
             await db.commit()

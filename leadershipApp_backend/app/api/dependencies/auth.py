@@ -1,5 +1,5 @@
 from jose import JWTError
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,7 +39,11 @@ async def get_current_user(
 
     if not user or not user.is_active:
         raise credentials_exception
-    
+
+    token_version = payload.get("tv")
+    if token_version is not None and int(token_version) != (getattr(user, "token_version", 1) or 1):
+        raise credentials_exception
+
     return user
 
 
@@ -56,8 +60,47 @@ async def require_current_agreement(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Current agreement acceptance required",
+            headers={"X-Agreement-Required": CURRENT_AGREEMENT_VERSION},
         )
     return current_user
+
+
+async def require_chat_agreement(
+    http_request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """
+    Requires current agreement for new chats, but grants graceful single-turn continuity
+    with an update warning when a prior acceptor submits a message in an active conversation.
+    """
+    acceptance = await agreement_repo.get_acceptance(
+        db,
+        user_id=current_user.id,
+        agreement_version=CURRENT_AGREEMENT_VERSION,
+    )
+    if acceptance:
+        return current_user
+
+    has_active_conversation = False
+    try:
+        body = await http_request.json()
+        if isinstance(body, dict) and body.get("conversation_id"):
+            has_active_conversation = True
+    except Exception:
+        pass
+
+    if has_active_conversation:
+        prior = await agreement_repo.get_latest_acceptance(db, user_id=current_user.id)
+        if prior is not None:
+            http_request.state.agreement_update_required = True
+            return current_user
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Current agreement acceptance required",
+        headers={"X-Agreement-Required": CURRENT_AGREEMENT_VERSION},
+    )
 
 
 async def require_admin(

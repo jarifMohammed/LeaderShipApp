@@ -7,6 +7,7 @@ import docx
 from app.services.embedding_service import EmbeddingService
 from app.core.vector_store import VectorStore
 from app.core.config import settings
+from app.core.state_machines import transition_document_status
 from app.db.session import SessionLocal
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
@@ -100,7 +101,7 @@ class DocumentService:
                 db.add(chunk_record)
             
             # Update document status
-            document.status = "completed"
+            transition_document_status(document, "completed")
             document.chunk_count = len(chunks)
             db.commit()
             
@@ -118,7 +119,7 @@ class DocumentService:
             
         except Exception as e:
             if 'document' in locals() and document is not None:
-                document.status = "failed"
+                transition_document_status(document, "failed")
                 db.commit()
             raise e
         finally:
@@ -191,36 +192,41 @@ class DocumentService:
         return chunks
     
     async def delete_document(self, document_id: str):
-        """Delete document and its vectors"""
+        """Deactivate document immediately, delete vectors, then delete DB rows & file."""
         db = SessionLocal()
         try:
             # Get document
             document = db.query(Document).filter(Document.id == uuid.UUID(document_id)).first()
             if not document:
                 raise ValueError("Document not found")
-            
+
+            # Soft-deactivate and mark deleting first so RAG immediately excludes it even if Qdrant fails
+            transition_document_status(document, "deleting")
+            document.is_active = False
+            db.commit()
+
             # Get all chunks
             chunks = db.query(DocumentChunk).filter(DocumentChunk.document_id == document.id).all()
-            
+
             # Delete from vector DB
             vector_ids = [chunk.vector_id for chunk in chunks]
             if vector_ids:
                 await self.vector_store.delete_vectors(vector_ids)
-            
+
             # Delete chunks from DB
             for chunk in chunks:
                 db.delete(chunk)
-            
+
             # Delete document from DB
             db.delete(document)
             db.commit()
-            
+
             # Delete physical file
             if os.path.exists(document.file_path):
                 os.remove(document.file_path)
-            
+
             return {"message": "Document deleted successfully"}
-            
+
         finally:
             db.close()
     

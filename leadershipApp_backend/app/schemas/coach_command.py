@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 import uuid
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.core.state_machines import validate_client_goal_state
 
 
 class ClientMemoryProfileResponse(BaseModel):
@@ -28,6 +30,7 @@ class ClientGoalResponse(BaseModel):
     source_type: str
     source_id: Optional[str] = None
     evidence_log: List[Dict[str, Any]] = Field(default_factory=list)
+    version: int = 1
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -38,6 +41,13 @@ class GoalCreateRequest(BaseModel):
     status: str = Field(default="committed")
     readiness_stage: str = Field(default="preparing")
 
+    @model_validator(mode="after")
+    def validate_goal_matrix(self) -> "GoalCreateRequest":
+        self.status, self.readiness_stage = validate_client_goal_state(
+            self.status, self.readiness_stage
+        )
+        return self
+
 
 class GoalUpdateRequest(BaseModel):
     title: Optional[str] = None
@@ -45,6 +55,7 @@ class GoalUpdateRequest(BaseModel):
     status: Optional[str] = None
     readiness_stage: Optional[str] = None
     evidence_quote: Optional[str] = None
+    expected_version: Optional[int] = None
 
 
 class ClientMemoryEventResponse(BaseModel):

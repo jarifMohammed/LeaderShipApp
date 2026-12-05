@@ -533,9 +533,11 @@ class CoachingMemoryService:
     @classmethod
     def conservative_state(cls, previous_state: CoachingWorkingState, user_message: str) -> CoachingWorkingState:
         prepared = cls.prepare_state_for_turn(previous_state)
+        safe_stage = "discovery" if prepared.coaching_stage in ("discovery", "action") else prepared.coaching_stage
+        safe_move = "explore_options" if safe_stage == "possibilities" else "clarify"
         return prepared.model_copy(update={
             "current_concern": prepared.current_concern or user_message[:2000],
-            "coaching_stage": "discovery", "next_coaching_move": "clarify",
+            "coaching_stage": safe_stage, "next_coaching_move": safe_move,
             "transition_basis": [], "essential_unknowns": ["tested_understanding", "desired_help"],
             "understanding_context": (prepared.understanding_context.model_copy(update={"status": "needs_revision"})
                                       if prepared.understanding_context else None),

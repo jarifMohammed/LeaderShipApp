@@ -38,6 +38,9 @@ class AuthService:
         role = "user" if user.role == "candidate" else user.role
         return create_access_token(
             {
-                "sub": str(user.id), "email": user.email, "role": role
+                "sub": str(user.id),
+                "email": user.email,
+                "role": role,
+                "tv": getattr(user, "token_version", 1) or 1,
             }
         )

@@ -6,16 +6,16 @@ Prevents duplicate side-effects (e.g. duplicate goal creation, duplicate memory 
 or duplicate vector indexing) across worker restarts or network redeliveries.
 
 Two-layer deduplication:
-1. Fast-path atomic distributed lock / key via Redis: `SET idemp:{handler}:{event_id} 1 NX EX 86400`
+1. Short-lease fenced Redis key (`in_progress:{token}`) with atomic Lua release on failure,
+   promoted to `completed` only after durable persistence.
 2. Durable persistence via PostgreSQL `processed_events` table.
-3. In-memory LRU fallback for zero-dependency test/offline execution.
+3. In-memory fallback for zero-dependency test/offline execution.
 """
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 import functools
 import logging
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Callable, Optional, Set
 import uuid
 
 from sqlalchemy import select
@@ -24,11 +24,19 @@ from app.models.processed_event import ProcessedEvent
 
 logger = logging.getLogger("app.core.idempotency")
 
+_RELEASE_IDEMP_LUA = """
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    return redis.call("del", KEYS[1])
+else
+    return 0
+end
+"""
+
 
 class EventDeduplicator:
-    def __init__(self, ttl_seconds: int = 86400):
+    def __init__(self, ttl_seconds: int = 86400, in_progress_ttl_seconds: int = 300):
         self.ttl_seconds = ttl_seconds
-        # In-memory deduplication set for testing / fallback
+        self.in_progress_ttl_seconds = max(1, in_progress_ttl_seconds)
         self._in_memory_processed: Set[str] = set()
 
     async def _get_redis(self):
@@ -38,11 +46,20 @@ class EventDeduplicator:
 
             redis_url = getattr(settings, "REDIS_URL", "redis://localhost:6379/0")
             client = aioredis.from_url(redis_url, decode_responses=True)
-            # Ping with short timeout to verify live connectivity
             await asyncio_wait_timeout(client.ping(), timeout=0.5)
             return client
         except Exception:
             return None
+
+    @staticmethod
+    async def _close_redis(client) -> None:
+        try:
+            if hasattr(client, "aclose"):
+                await client.aclose()
+            elif hasattr(client, "close"):
+                await client.close()
+        except Exception:
+            pass
 
     @asynccontextmanager
     async def acquire(
@@ -66,19 +83,19 @@ class EventDeduplicator:
 
         redis_client = await self._get_redis()
         redis_locked = False
+        lease_value = f"in_progress:{uuid.uuid4()}"
 
         if redis_client is not None:
             try:
-                # Atomic SET IF NOT EXISTS
                 is_new = await redis_client.set(
                     redis_key,
-                    "in_progress",
+                    lease_value,
                     nx=True,
-                    ex=self.ttl_seconds,
+                    ex=self.in_progress_ttl_seconds,
                 )
                 if not is_new:
                     logger.info("Event %s already in-progress or processed by %s (Redis)", event_id, handler_name)
-                    await redis_client.close()
+                    await self._close_redis(redis_client)
                     yield False
                     return
                 redis_locked = True
@@ -101,9 +118,9 @@ class EventDeduplicator:
             if redis_client and redis_locked:
                 try:
                     await redis_client.set(redis_key, "completed", ex=self.ttl_seconds)
-                    await redis_client.close()
                 except Exception:
                     pass
+                await self._close_redis(redis_client)
             yield False
             return
 
@@ -113,19 +130,18 @@ class EventDeduplicator:
             yield True
             success = True
         except Exception:
-            # If processing failed, release Redis lock so retry can be attempted
+            # Release Redis lock only if we still own this fenced lease
             if redis_client and redis_locked:
                 try:
-                    await redis_client.delete(redis_key)
+                    await redis_client.eval(_RELEASE_IDEMP_LUA, 1, redis_key, lease_value)
                 except Exception:
                     pass
             raise
         finally:
             if success:
-                # Mark as permanently processed
                 self._in_memory_processed.add(composite_key)
 
-                # Persist to database
+                # Persist durable record first, then promote Redis lease to completed
                 try:
                     async with AsyncSessionLocal() as session:
                         processed_record = ProcessedEvent(
@@ -138,7 +154,6 @@ class EventDeduplicator:
                 except Exception as e:
                     logger.warning("Failed to record processed_event in DB: %s", e)
 
-                # Update Redis status to completed
                 if redis_client and redis_locked:
                     try:
                         await redis_client.set(redis_key, "completed", ex=self.ttl_seconds)
@@ -146,10 +161,7 @@ class EventDeduplicator:
                         pass
 
             if redis_client:
-                try:
-                    await redis_client.close()
-                except Exception:
-                    pass
+                await self._close_redis(redis_client)
 
 
 async def asyncio_wait_timeout(coro, timeout: float = 0.5):
@@ -168,15 +180,12 @@ def get_event_deduplicator() -> EventDeduplicator:
 
 
 def idempotent_event(handler_name: Optional[str] = None):
-    """
-    Decorator for domain event handlers ensuring exactly-once execution semantics.
-    """
+    """Decorator for domain event handlers ensuring at-most-once execution semantics."""
     def decorator(func: Callable):
         actual_handler_name = handler_name or func.__name__
 
         @functools.wraps(func)
         async def wrapper(*args, **kwargs):
-            # Extract event argument
             event = kwargs.get("event")
             if not event and len(args) > 1:
                 event = args[1]
@@ -186,7 +195,6 @@ def idempotent_event(handler_name: Optional[str] = None):
             event_id = getattr(event, "event_id", None) if event else None
 
             if not event_id:
-                # If no event_id found, proceed without deduplication
                 return await func(*args, **kwargs)
 
             dedup = get_event_deduplicator()
@@ -202,4 +210,3 @@ def idempotent_event(handler_name: Optional[str] = None):
 
         return wrapper
     return decorator
-

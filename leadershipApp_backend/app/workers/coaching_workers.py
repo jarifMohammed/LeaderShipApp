@@ -3,15 +3,24 @@ import json
 import logging
 import os
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.events import DomainEvent, get_event_bus
 from app.core.llm import LLMService
+from app.core.outbox import OutboxRelay
+from app.core.state_machines import (
+    InvalidStateTransitionError,
+    map_action_context_to_goal,
+    transition_coach_session,
+    transition_document_status,
+    validate_client_goal_state,
+    validate_client_goal_transition,
+)
 from app.core.vector_store import VectorStore
 from app.core.idempotency import idempotent_event
 from app.db.database import AsyncSessionLocal
@@ -110,15 +119,17 @@ class CoachingEventConsumers:
                         profile.leadership_style_and_patterns = patterns
                         diffs["new_discovery"] = primary_discovery
 
-                # 3. Handle Goal Alignment (Cycles 4 & 5 readiness)
+                # 3. Handle Goal Alignment (Cycles 4 & 5 readiness) with State Matrix + Optimistic CAS
                 action_context = working_state.get("action_context") or turn_diagnostics.get("action_context") or []
                 if isinstance(action_context, list):
                     for act in action_context:
                         action_title = act.get("underlying_action") or act.get("title") or ""
                         if not action_title:
                             continue
-                        act_status = act.get("status", "exploring")
-                        act_readiness = act.get("readiness", "unready")
+                        act_status, act_readiness = map_action_context_to_goal(
+                            act.get("status"),
+                            act.get("readiness"),
+                        )
 
                         # Check existing goal
                         goal_stmt = select(ClientGoal).where(
@@ -129,8 +140,19 @@ class CoachingEventConsumers:
                         existing_goal = goal_res.scalar_one_or_none()
 
                         if existing_goal:
-                            existing_goal.status = act_status
-                            existing_goal.readiness_stage = act_readiness
+                            try:
+                                validate_client_goal_transition(existing_goal.status, act_status)
+                                validate_client_goal_state(act_status, act_readiness)
+                            except InvalidStateTransitionError:
+                                logger.info(
+                                    "Skipping illegal AI goal transition %s -> (%s, %s) for goal %s",
+                                    existing_goal.status,
+                                    act_status,
+                                    act_readiness,
+                                    existing_goal.id,
+                                )
+                                continue
+                            current_version = existing_goal.version or 1
                             ev_log = list(existing_goal.evidence_log or [])
                             ev_log.append({
                                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -139,7 +161,27 @@ class CoachingEventConsumers:
                                 "readiness": act_readiness,
                                 "quote": user_message[:300],
                             })
-                            existing_goal.evidence_log = ev_log[-20:]
+                            cas_stmt = (
+                                update(ClientGoal)
+                                .where(
+                                    ClientGoal.id == existing_goal.id,
+                                    ClientGoal.version == current_version,
+                                )
+                                .values(
+                                    status=act_status,
+                                    readiness_stage=act_readiness,
+                                    evidence_log=ev_log[-20:],
+                                    version=current_version + 1,
+                                    updated_at=datetime.now(timezone.utc),
+                                )
+                            )
+                            cas_res = await db.execute(cas_stmt)
+                            if getattr(cas_res, "rowcount", 1) == 0:
+                                logger.warning(
+                                    "Optimistic lock conflict updating ClientGoal %s; preserving concurrent edit",
+                                    existing_goal.id,
+                                )
+                                continue
                         else:
                             new_goal = ClientGoal(
                                 id=uuid.uuid4(),
@@ -150,6 +192,7 @@ class CoachingEventConsumers:
                                 readiness_stage=act_readiness,
                                 source_type="ai_chat",
                                 source_id=conversation_id,
+                                version=1,
                                 evidence_log=[{
                                     "timestamp": datetime.now(timezone.utc).isoformat(),
                                     "conversation_id": conversation_id,
@@ -233,7 +276,7 @@ class CoachingEventConsumers:
                 return
 
             try:
-                session.processing_status = "transcribing"
+                transition_coach_session(session, "transcribing")
                 await db.commit()
 
                 transcript = ""
@@ -270,7 +313,7 @@ class CoachingEventConsumers:
                         transcript = session.raw_transcript or f"[Content from {session.title}]"
 
                 session.raw_transcript = transcript
-                session.processing_status = "extracting"
+                transition_coach_session(session, "extracting")
                 await db.commit()
 
                 # Dispatch next event
@@ -290,8 +333,7 @@ class CoachingEventConsumers:
 
             except Exception as e:
                 logger.exception("Failed in coach.session.uploaded for session %s: %s", session_id, e)
-                session.processing_status = "failed"
-                session.error_message = str(e)
+                transition_coach_session(session, "failed", error_message=str(e))
                 await db.commit()
 
     # -------------------------------------------------------------------------
@@ -392,7 +434,7 @@ Output ONLY valid JSON:"""
                 # Update CoachSession record
                 session.extracted_summary = extracted_json.get("executive_summary", "")
                 session.extracted_facts = extracted_json
-                session.processing_status = "indexing"
+                transition_coach_session(session, "indexing")
                 await db.commit()
 
                 # Update ClientMemoryProfile
@@ -426,27 +468,44 @@ Output ONLY valid JSON:"""
                 profile.leadership_style_and_patterns = existing_patterns
                 profile.version = (profile.version or 1) + 1
 
-                # Synchronize Goals
+                # Synchronize Goals (idempotent upsert by user_id + title)
                 for g in extracted_json.get("longitudinal_goals", []):
                     g_title = g.get("title", "")[:255]
                     if not g_title:
                         continue
-                    new_goal = ClientGoal(
-                        id=uuid.uuid4(),
-                        user_id=user_id,
-                        title=g_title,
-                        description=g.get("description", ""),
-                        status="committed",
-                        readiness_stage=g.get("readiness_stage", "preparing"),
-                        source_type="coach_session",
-                        source_id=str(session.id),
-                        evidence_log=[{
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
-                            "session_id": str(session.id),
-                            "quote": f"Identified in coach session '{title}'",
-                        }],
+                    goal_stmt = select(ClientGoal).where(
+                        ClientGoal.user_id == user_id,
+                        ClientGoal.title == g_title,
                     )
-                    db.add(new_goal)
+                    goal_res = await db.execute(goal_stmt)
+                    existing_goal = goal_res.scalar_one_or_none()
+                    evidence_entry = {
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "session_id": str(session.id),
+                        "quote": f"Identified in coach session '{title}'",
+                    }
+                    if existing_goal:
+                        ev_log = list(existing_goal.evidence_log or [])
+                        if not any(e.get("session_id") == str(session.id) for e in ev_log):
+                            ev_log.append(evidence_entry)
+                            existing_goal.evidence_log = ev_log[-20:]
+                    else:
+                        goal_status, goal_readiness = map_action_context_to_goal(
+                            "committed", g.get("readiness_stage", "preparing")
+                        )
+                        new_goal = ClientGoal(
+                            id=uuid.uuid4(),
+                            user_id=user_id,
+                            title=g_title,
+                            description=g.get("description", ""),
+                            status=goal_status,
+                            readiness_stage=goal_readiness,
+                            source_type="coach_session",
+                            source_id=str(session.id),
+                            version=1,
+                            evidence_log=[evidence_entry],
+                        )
+                        db.add(new_goal)
 
                 # Record Memory Event
                 mem_event = ClientMemoryEvent(
@@ -480,14 +539,16 @@ Output ONLY valid JSON:"""
                     ]
                     await self.vector_store.add_vectors(vectors, metadata_list)
 
-                session.processing_status = "completed"
+                transition_coach_session(session, "completed")
                 await db.commit()
                 logger.info("Successfully completed processing for CoachSession %s", session_id)
 
             except Exception as e:
                 logger.exception("Failed in coach.session.transcribed for session %s: %s", session_id, e)
-                session.processing_status = "failed"
-                session.error_message = str(e)
+                await db.rollback()
+                res_retry = await db.execute(select(CoachSession).where(CoachSession.id == session_id))
+                failed_session = res_retry.scalar_one_or_none() or session
+                transition_coach_session(failed_session, "failed", error_message=str(e))
                 await db.commit()
 
     # -------------------------------------------------------------------------
@@ -516,7 +577,7 @@ Output ONLY valid JSON:"""
                 return
 
             try:
-                doc.status = "processing"
+                transition_document_status(doc, "processing")
                 await db.commit()
 
                 # Extract text
@@ -536,7 +597,7 @@ Output ONLY valid JSON:"""
                 # Chunk
                 chunks = self.document_service._chunk_text(text)
                 if not chunks:
-                    doc.status = "completed"
+                    transition_document_status(doc, "completed")
                     doc.chunk_count = 0
                     await db.commit()
                     return
@@ -570,14 +631,74 @@ Output ONLY valid JSON:"""
                 # Index in Qdrant with scope: global_playbook
                 await self.vector_store.add_vectors(vectors, metadata_list)
 
-                doc.status = "completed"
+                transition_document_status(doc, "completed")
                 doc.chunk_count = len(chunks)
                 await db.commit()
                 logger.info("Successfully indexed global document %s (%d chunks)", doc.id, len(chunks))
 
             except Exception as e:
                 logger.exception("Async document processing failed for %s: %s", document_id, e)
-                doc.status = "failed"
-                doc.error_message = str(e)
+                transition_document_status(doc, "failed")
+                meta = dict(doc.doc_metadata or {})
+                meta["error_message"] = str(e)
+                doc.doc_metadata = meta
                 await db.commit()
+
+
+async def recover_stuck_coach_sessions(
+    db: AsyncSession,
+    *,
+    lease_timeout_seconds: int = 300,
+    max_attempts: int = 3,
+) -> Tuple[int, int]:
+    """
+    Sweeps CoachSession rows stuck in active processing stages past lease_timeout_seconds.
+    Re-queues recoverable sessions via OutboxRelay and dead-letters exhausted ones.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=lease_timeout_seconds)
+    stmt = (
+        select(CoachSession)
+        .where(
+            CoachSession.processing_status.in_(["transcribing", "extracting", "indexing"]),
+            or_(
+                CoachSession.processing_heartbeat.is_(None),
+                CoachSession.processing_heartbeat <= cutoff,
+            ),
+        )
+        .with_for_update(skip_locked=True)
+    )
+    res = await db.execute(stmt)
+    stuck_sessions: List[CoachSession] = list(res.scalars().all())
+    if not stuck_sessions:
+        return 0, 0
+
+    recovered = 0
+    failed = 0
+    for sess in stuck_sessions:
+        attempts = sess.attempt_count or 0
+        if attempts >= max_attempts:
+            transition_coach_session(
+                sess,
+                "failed",
+                error_message="Processing lease expired after max attempts",
+            )
+            failed += 1
+        else:
+            sess.attempt_count = attempts + 1
+            transition_coach_session(sess, "queued")
+            await OutboxRelay.enqueue(
+                db=db,
+                event_type="coach.session.uploaded",
+                tenant_user_id=sess.user_id,
+                payload={
+                    "session_id": str(sess.id),
+                    "user_id": sess.user_id,
+                    "file_path": sess.file_path_or_url or "",
+                    "file_type": sess.file_type,
+                },
+            )
+            recovered += 1
+
+    await db.commit()
+    return recovered, failed
 

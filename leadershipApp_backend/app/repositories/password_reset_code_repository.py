@@ -46,7 +46,7 @@ class PasswordResetCodeRepository:
                 PasswordResetCode.user_id == user_id,
                 PasswordResetCode.used_at.is_(None),
             )
-            .values(used_at=now)
+            .values(used_at=now, is_consumed=True)
         )
 
     async def create(
@@ -80,6 +80,21 @@ class PasswordResetCodeRepository:
         db: AsyncSession,
         code: PasswordResetCode,
         now: datetime,
-    ) -> None:
+    ) -> bool:
+        if getattr(code, "id", None) is not None:
+            result = await db.execute(
+                update(PasswordResetCode)
+                .where(
+                    PasswordResetCode.id == code.id,
+                    PasswordResetCode.used_at.is_(None),
+                    PasswordResetCode.is_consumed.is_(False),
+                    PasswordResetCode.verified_at.is_not(None),
+                )
+                .values(used_at=now, is_consumed=True)
+            )
+            if getattr(result, "rowcount", 1) == 0:
+                return False
         code.used_at = now
+        code.is_consumed = True
         await db.flush()
+        return True
