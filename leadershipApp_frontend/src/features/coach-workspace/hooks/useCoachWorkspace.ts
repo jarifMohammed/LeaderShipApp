@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getClientConversations,
@@ -65,20 +66,74 @@ export function useUpdateGoal(userId: string | number) {
   });
 }
 
+export const MAX_SESSION_POLL_MS = 5 * 60 * 1000;
+const SESSION_POLL_INTERVAL_MS = 3000;
+const ACTIVE_PROCESSING_STATUSES = new Set([
+  "queued",
+  "transcribing",
+  "extracting",
+  "indexing",
+]);
+
+export function computeSessionPollingInterval(
+  sessions: Array<{ processing_status: string }> | undefined,
+  pollStartedAt: number | null,
+  now: number = Date.now(),
+): number | false {
+  if (!sessions || sessions.length === 0) return false;
+  const hasProcessing = sessions.some((s) =>
+    ACTIVE_PROCESSING_STATUSES.has(s.processing_status),
+  );
+  if (!hasProcessing) return false;
+  if (pollStartedAt !== null && now - pollStartedAt > MAX_SESSION_POLL_MS) {
+    return false;
+  }
+  return SESSION_POLL_INTERVAL_MS;
+}
+
 export function useCoachSessions(userId: string | number) {
-  return useQuery({
+  const pollStartedAtRef = useRef<number | null>(null);
+  const [isPollingTimedOut, setIsPollingTimedOut] = useState(false);
+
+  const query = useQuery({
     queryKey: coachWorkspaceKeys.sessions(userId),
     queryFn: () => getCoachSessions(userId),
     enabled: Boolean(userId),
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      if (!data) return false;
-      const isProcessing = data.some((s) =>
-        ["queued", "transcribing", "extracting", "indexing"].includes(s.processing_status),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      const hasProcessing = Boolean(
+        data?.some((s) => ACTIVE_PROCESSING_STATUSES.has(s.processing_status)),
       );
-      return isProcessing ? 3000 : false;
+      if (!hasProcessing) {
+        pollStartedAtRef.current = null;
+        if (isPollingTimedOut) setIsPollingTimedOut(false);
+        return false;
+      }
+      if (pollStartedAtRef.current === null) {
+        pollStartedAtRef.current = Date.now();
+      }
+      const interval = computeSessionPollingInterval(
+        data,
+        pollStartedAtRef.current,
+      );
+      if (interval === false && !isPollingTimedOut) {
+        setIsPollingTimedOut(true);
+      }
+      return interval;
     },
   });
+
+  const refreshSessions = () => {
+    pollStartedAtRef.current = Date.now();
+    setIsPollingTimedOut(false);
+    return query.refetch();
+  };
+
+  return {
+    ...query,
+    isPollingTimedOut,
+    refreshSessions,
+  };
 }
 
 export function useUploadCoachSession(userId: string | number) {

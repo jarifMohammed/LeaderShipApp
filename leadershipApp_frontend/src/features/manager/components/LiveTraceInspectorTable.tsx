@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Activity, Eye } from "lucide-react";
+import { Activity, Eye, Pause } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,14 +9,38 @@ import type { ManagerTraceItem } from "../types";
 
 export function LiveTraceInspectorTable({
   traces,
+  onInspectionChange,
 }: {
   traces: ManagerTraceItem[];
+  onInspectionChange?: (isInspecting: boolean) => void;
 }) {
-  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
+  const [selectedTraceSnapshot, setSelectedTraceSnapshot] =
+    useState<ManagerTraceItem | null>(null);
 
-  const selectedTrace = traces.find(
-    (t) => (t.trace_id || t.message_id) === selectedTraceId,
-  );
+  const selectedKey = selectedTraceSnapshot
+    ? selectedTraceSnapshot.trace_id || selectedTraceSnapshot.message_id
+    : null;
+  const liveMatch = selectedKey
+    ? traces.find((t) => (t.trace_id || t.message_id) === selectedKey)
+    : undefined;
+  const selectedTrace = liveMatch ?? selectedTraceSnapshot;
+  const isPinnedSnapshot = Boolean(selectedTraceSnapshot && !liveMatch);
+
+  function selectTrace(trace: ManagerTraceItem) {
+    const rowKey = trace.trace_id || trace.message_id;
+    if (selectedKey === rowKey) {
+      setSelectedTraceSnapshot(null);
+      onInspectionChange?.(false);
+    } else {
+      setSelectedTraceSnapshot(trace);
+      onInspectionChange?.(true);
+    }
+  }
+
+  function closeInspector() {
+    setSelectedTraceSnapshot(null);
+    onInspectionChange?.(false);
+  }
 
   return (
     <div className="space-y-4">
@@ -28,9 +52,20 @@ export function LiveTraceInspectorTable({
               Live OpenTelemetry Span & Trace Inspector
             </CardTitle>
           </div>
-          <span className="text-[11px] text-slate-400 font-mono">
-            W3C TraceContext (traceparent)
-          </span>
+          <div className="flex items-center gap-2">
+            {selectedTrace && (
+              <Badge
+                variant="outline"
+                className="text-[10px] bg-amber-50 text-amber-800 border-amber-200 gap-1"
+              >
+                <Pause className="size-2.5" />
+                {isPinnedSnapshot ? "Pinned snapshot" : "Live polling paused"}
+              </Badge>
+            )}
+            <span className="text-[11px] text-slate-400 font-mono">
+              W3C TraceContext (traceparent)
+            </span>
+          </div>
         </CardHeader>
         <CardContent className="p-0">
           <div className="overflow-x-auto">
@@ -56,12 +91,12 @@ export function LiveTraceInspectorTable({
                 ) : (
                   traces.map((trace) => {
                     const rowKey = trace.trace_id || trace.message_id;
-                    const isSelected = selectedTraceId === rowKey;
+                    const isSelected = selectedKey === rowKey;
 
                     return (
                       <tr
                         key={rowKey}
-                        onClick={() => setSelectedTraceId(isSelected ? null : rowKey)}
+                        onClick={() => selectTrace(trace)}
                         className={`cursor-pointer hover:bg-slate-50/70 transition-colors ${
                           isSelected ? "bg-slate-50 font-medium" : ""
                         }`}
@@ -134,7 +169,7 @@ export function LiveTraceInspectorTable({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setSelectedTraceId(null)}
+              onClick={closeInspector}
               className="text-xs text-slate-500"
             >
               Close

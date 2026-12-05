@@ -95,6 +95,7 @@ export function KnowledgeBasePage() {
   const [candidateSearch, setCandidateSearch] = useState("");
   const [pendingDeletion, setPendingDeletion] = useState<DashboardDocument>();
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   const documents = useDocuments();
   const { upload, remove } = useDocumentMutations();
@@ -150,6 +151,21 @@ export function KnowledgeBasePage() {
     );
   }, [userList, currentSelectedEmail]);
 
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, []);
+
+  const closeUploadDialog = () => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setUploadOpen(false);
+    setCandidateDropdownOpen(false);
+    setCandidateSearch("");
+  };
+
   const onSubmit = async (values: UploadValues) => {
     const result = uploadSchema.safeParse(values);
     if (!result.success) {
@@ -171,6 +187,9 @@ export function KnowledgeBasePage() {
       });
       return;
     }
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     try {
       await upload.mutateAsync({
         title: result.data.title,
@@ -178,14 +197,24 @@ export function KnowledgeBasePage() {
         user_email: result.data.user_email || undefined,
         is_global: !result.data.user_email,
         file: result.data.file,
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       form.reset();
       setUploadOpen(false);
       setCandidateDropdownOpen(false);
       setCandidateSearch("");
       toast.success("Document uploaded successfully.");
     } catch {
-      toast.error("Unable to upload document. Please try again.");
+      if (controller.signal.aborted) {
+        toast.info("Document upload cancelled.");
+      } else {
+        toast.error("Unable to upload document. Please try again.");
+      }
+    } finally {
+      if (uploadAbortRef.current === controller) {
+        uploadAbortRef.current = null;
+      }
     }
   };
 
@@ -297,7 +326,7 @@ export function KnowledgeBasePage() {
           >
             <button
               type="button"
-              onClick={() => setUploadOpen(false)}
+              onClick={closeUploadDialog}
               aria-label="Close upload dialog"
               className="absolute right-4 top-4 grid size-11 place-items-center rounded-md text-[#6a717f] hover:bg-muted"
             >

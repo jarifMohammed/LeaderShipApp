@@ -40,6 +40,7 @@ declare module "next-auth/jwt" {
     refreshToken: string;
     accessTokenExpires: number;
     acceptedAgreementVersion: string | null;
+    roleCheckedAt?: number;
     error?: "RefreshAccessTokenError";
   }
 }

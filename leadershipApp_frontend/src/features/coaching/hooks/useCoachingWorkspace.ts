@@ -1,12 +1,28 @@
 "use client";
 
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { getConversationMessages, streamChat } from "../api/chat.api";
-import type { CoachingMessage, SubmissionState } from "../types";
+import {
+  loadPersistedDraftsAsync,
+  loadPersistedDraftsSync,
+  savePersistedDrafts,
+} from "../lib/draft-storage";
+import type {
+  CoachingMessage,
+  CoachingStreamStage,
+  SubmissionState,
+} from "../types";
 import {
   chatKeys,
   useConversationMessages,
@@ -25,6 +41,98 @@ type StreamCompletion = {
   conversationId: string;
   userMessageId: string;
 };
+
+export type SubmissionAction =
+  | { type: "START_SEND"; draftSnapshot: string }
+  | {
+      type: "ACCEPTED";
+      conversationId?: string;
+      draftSnapshot: string;
+    }
+  | {
+      type: "STAGE_CHANGE";
+      conversationId?: string;
+      draftSnapshot: string;
+      stage: CoachingStreamStage;
+    }
+  | { type: "COMPLETE" }
+  | {
+      type: "FAIL_UNKNOWN";
+      conversationId?: string;
+      draftSnapshot: string;
+    }
+  | { type: "FAIL_BEFORE_RESPONSE"; draftSnapshot: string }
+  | { type: "RESET" };
+
+export function submissionReducer(
+  state: SubmissionState,
+  action: SubmissionAction,
+): SubmissionState {
+  switch (action.type) {
+    case "START_SEND":
+      if (state.status === "sending" || state.status === "streaming") {
+        return state;
+      }
+      return { status: "sending", draftSnapshot: action.draftSnapshot };
+
+    case "ACCEPTED":
+      if (state.status !== "sending") {
+        return state;
+      }
+      return {
+        status: "streaming",
+        conversationId: action.conversationId,
+        draftSnapshot: action.draftSnapshot,
+        stage: "accepted",
+      };
+
+    case "STAGE_CHANGE":
+      if (state.status !== "sending" && state.status !== "streaming") {
+        return state;
+      }
+      return {
+        status: "streaming",
+        conversationId: action.conversationId,
+        draftSnapshot: action.draftSnapshot,
+        stage: action.stage,
+      };
+
+    case "COMPLETE":
+      if (state.status !== "sending" && state.status !== "streaming") {
+        return state;
+      }
+      return { status: "completed" };
+
+    case "FAIL_UNKNOWN":
+      if (state.status !== "sending" && state.status !== "streaming") {
+        return state;
+      }
+      return {
+        status: "outcome-unknown",
+        conversationId: action.conversationId,
+        draftSnapshot: action.draftSnapshot,
+      };
+
+    case "FAIL_BEFORE_RESPONSE":
+      if (
+        state.status !== "sending" &&
+        state.status !== "streaming" &&
+        state.status !== "outcome-unknown"
+      ) {
+        return state;
+      }
+      return {
+        status: "failed-before-response",
+        draftSnapshot: action.draftSnapshot,
+      };
+
+    case "RESET":
+      return { status: "idle" };
+
+    default:
+      return state;
+  }
+}
 
 function createTemporaryId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -109,27 +217,52 @@ export function useCoachingWorkspace() {
   const params = useParams<{ conversationId?: string | string[] }>();
   const queryClient = useQueryClient();
   const { data: session, status: sessionStatus } = useSession();
+  const userScopeId =
+    sessionStatus === "authenticated"
+      ? session.user.id || session.user.email || session.user.name
+      : "anonymous";
+
   const conversationsQuery = useConversations();
   const activeConversationId =
     typeof params.conversationId === "string" ? params.conversationId : null;
   const messagesQuery = useConversationMessages(activeConversationId);
   const deleteConversation = useDeleteConversation();
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+
+  const [drafts, setDrafts] = useState<Record<string, string>>(() =>
+    loadPersistedDraftsSync(userScopeId),
+  );
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [optimisticMessages, setOptimisticMessages] = useState<
     OptimisticCoachingMessage[]
   >([]);
-  const [submissionState, setSubmissionState] = useState<SubmissionState>({
+  const [submissionState, dispatchSubmission] = useReducer(submissionReducer, {
     status: "idle",
   });
   const [streamError, setStreamError] = useState<string | null>(null);
   const streamController = useRef<AbortController | null>(null);
+  const activeStreamOwnerKey = useRef<string | null>(null);
   const pendingResponseTokens = useRef("");
   const responseFrame = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
   const draftKey = activeConversationId ?? NEW_SESSION_KEY;
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
   const draft = drafts[draftKey] ?? "";
   const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  // Hydrate drafts from IndexedDB when available
+  useEffect(() => {
+    if (typeof indexedDB === "undefined") return;
+    let cancelled = false;
+    void loadPersistedDraftsAsync(userScopeId).then((loaded) => {
+      if (cancelled || Object.keys(loaded).length === 0) return;
+      setDrafts((current) => ({ ...loaded, ...current }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [userScopeId]);
 
   const activeConversation = useMemo(
     () =>
@@ -157,18 +290,54 @@ export function useCoachingWorkspace() {
     submissionState.status === "sending" ||
     submissionState.status === "streaming";
 
-  useEffect(
-    () => () => {
-      streamController.current?.abort();
+  // Abort any in-flight stream if the active conversation changes out from under it
+  useEffect(() => {
+    if (
+      streamController.current &&
+      activeStreamOwnerKey.current !== null &&
+      activeStreamOwnerKey.current !== draftKey
+    ) {
+      streamController.current.abort();
+      streamController.current = null;
+      activeStreamOwnerKey.current = null;
+      pendingResponseTokens.current = "";
       if (responseFrame.current !== null) {
         cancelAnimationFrame(responseFrame.current);
+        responseFrame.current = null;
       }
-    },
-    [],
-  );
+      setOptimisticMessages([]);
+      setStreamError(null);
+      dispatchSubmission({ type: "RESET" });
+    }
+  }, [draftKey]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      streamController.current?.abort();
+      streamController.current = null;
+      activeStreamOwnerKey.current = null;
+      pendingResponseTokens.current = "";
+      if (responseFrame.current !== null) {
+        cancelAnimationFrame(responseFrame.current);
+        responseFrame.current = null;
+      }
+    };
+  }, []);
+
+  function updateDrafts(
+    updater: (current: Record<string, string>) => Record<string, string>,
+  ) {
+    setDrafts((currentDrafts) => {
+      const next = updater(currentDrafts);
+      savePersistedDrafts(userScopeId, next);
+      return next;
+    });
+  }
 
   function setDraft(value: string) {
-    setDrafts((currentDrafts) => ({
+    updateDrafts((currentDrafts) => ({
       ...currentDrafts,
       [draftKey]: value,
     }));
@@ -178,7 +347,7 @@ export function useCoachingWorkspace() {
     if (isStreaming) return;
     setOptimisticMessages([]);
     setStreamError(null);
-    setSubmissionState({ status: "idle" });
+    dispatchSubmission({ type: "RESET" });
     setIsSearchOpen(false);
     router.push("/coaching/new");
   }
@@ -187,7 +356,7 @@ export function useCoachingWorkspace() {
     if (isStreaming) return;
     setOptimisticMessages([]);
     setStreamError(null);
-    setSubmissionState({ status: "idle" });
+    dispatchSubmission({ type: "RESET" });
     setIsSearchOpen(false);
     router.push(`/coaching/${conversationId}`);
   }
@@ -215,13 +384,13 @@ export function useCoachingWorkspace() {
 
       if (wasSaved) {
         setDraft("");
-        setSubmissionState({ status: "idle" });
+        dispatchSubmission({ type: "RESET" });
         setStreamError(null);
       } else {
         setDraft(submissionState.draftSnapshot);
-        setSubmissionState({
+        dispatchSubmission({
+          type: "FAIL_BEFORE_RESPONSE",
           draftSnapshot: submissionState.draftSnapshot,
-          status: "failed-before-response",
         });
       }
     }
@@ -232,7 +401,7 @@ export function useCoachingWorkspace() {
   async function removeConversation(conversationId: string) {
     await deleteConversation.mutateAsync(conversationId);
     queryClient.removeQueries({ queryKey: chatKeys.messages(conversationId) });
-    setDrafts((currentDrafts) => {
+    updateDrafts((currentDrafts) => {
       const remainingDrafts = { ...currentDrafts };
       delete remainingDrafts[conversationId];
       return remainingDrafts;
@@ -298,9 +467,20 @@ export function useCoachingWorkspace() {
     let streamedResponse = "";
     let completion: StreamCompletion | undefined;
 
+    function isStreamOwnedByActiveView() {
+      return (
+        isMountedRef.current &&
+        activeStreamOwnerKey.current === submissionDraftKey &&
+        draftKeyRef.current === submissionDraftKey
+      );
+    }
+
     function flushResponseTokens() {
       const tokens = pendingResponseTokens.current;
-      if (!tokens) return;
+      if (!tokens || !isStreamOwnedByActiveView()) {
+        pendingResponseTokens.current = "";
+        return;
+      }
 
       pendingResponseTokens.current = "";
       setOptimisticMessages((currentMessages) =>
@@ -313,7 +493,8 @@ export function useCoachingWorkspace() {
     }
 
     streamController.current = controller;
-    setSubmissionState({ draftSnapshot: content, status: "sending" });
+    activeStreamOwnerKey.current = submissionDraftKey;
+    dispatchSubmission({ type: "START_SEND", draftSnapshot: content });
     setStreamError(null);
     setOptimisticMessages([userMessage, assistantMessage]);
 
@@ -322,38 +503,35 @@ export function useCoachingWorkspace() {
         { conversationId, message: content, stream: true },
         {
           onAccepted: () => {
-            setDrafts((currentDrafts) => ({
+            if (!isMountedRef.current) return;
+            updateDrafts((currentDrafts) => ({
               ...currentDrafts,
               [submissionDraftKey]: "",
             }));
-            setSubmissionState({
-              conversationId,
-              draftSnapshot: content,
-              stage: "accepted",
-              status: "streaming",
-            });
+            if (isStreamOwnedByActiveView()) {
+              dispatchSubmission({
+                type: "ACCEPTED",
+                conversationId,
+                draftSnapshot: content,
+              });
+            }
           },
           onDone: (event) => {
             completion = event;
           },
           onStatus: (stage) => {
-            setSubmissionState((currentState) => {
-              if (
-                currentState.status !== "sending" &&
-                currentState.status !== "streaming"
-              ) {
-                return currentState;
-              }
-
-              return {
-                conversationId,
-                draftSnapshot: content,
-                stage,
-                status: "streaming",
-              };
+            if (!isStreamOwnedByActiveView()) return;
+            dispatchSubmission({
+              type: "STAGE_CHANGE",
+              conversationId,
+              draftSnapshot: content,
+              stage,
             });
           },
           onToken: (token) => {
+            if (!isStreamOwnedByActiveView() || controller.signal.aborted) {
+              return;
+            }
             receivedToken = true;
             streamedResponse += token;
             pendingResponseTokens.current += token;
@@ -373,6 +551,10 @@ export function useCoachingWorkspace() {
         responseFrame.current = null;
       }
       flushResponseTokens();
+
+      if (!isStreamOwnedByActiveView()) {
+        return false;
+      }
 
       const persistedCompletion = completion;
       if (!persistedCompletion) {
@@ -402,7 +584,11 @@ export function useCoachingWorkspace() {
         (cachedMessages) =>
           mergePersistedMessages(cachedMessages, completedPersistedMessages),
       );
-      setSubmissionState({ status: "completed" });
+      dispatchSubmission({ type: "COMPLETE" });
+      if (streamController.current === controller) {
+        streamController.current = null;
+        activeStreamOwnerKey.current = null;
+      }
 
       const historyRefresh = queryClient.fetchQuery({
         queryKey: chatKeys.messages(persistedCompletion.conversationId),
@@ -417,6 +603,7 @@ export function useCoachingWorkspace() {
         .catch(() => undefined);
       void historyRefresh
         .then((persistedMessages) => {
+          if (!isMountedRef.current) return;
           const persistedIds = new Set(
             persistedMessages.map((message) => message.id),
           );
@@ -434,6 +621,13 @@ export function useCoachingWorkspace() {
         cancelAnimationFrame(responseFrame.current);
         responseFrame.current = null;
       }
+
+      // If unmounted or switched to a different conversation, drop stale cleanup silently.
+      if (!isMountedRef.current || draftKeyRef.current !== submissionDraftKey) {
+        pendingResponseTokens.current = "";
+        return false;
+      }
+
       flushResponseTokens();
       const recovery = getStreamFailureRecovery({
         error,
@@ -442,21 +636,21 @@ export function useCoachingWorkspace() {
       });
 
       if (recovery.preservePartialResponse) {
-        setSubmissionState({
+        dispatchSubmission({
+          type: "FAIL_UNKNOWN",
           conversationId,
           draftSnapshot: content,
-          status: "outcome-unknown",
         });
         setStreamError(recovery.errorMessage);
       } else {
         setOptimisticMessages([]);
-        setDrafts((currentDrafts) => ({
+        updateDrafts((currentDrafts) => ({
           ...currentDrafts,
           [submissionDraftKey]: content,
         }));
-        setSubmissionState({
+        dispatchSubmission({
+          type: "FAIL_BEFORE_RESPONSE",
           draftSnapshot: content,
-          status: "failed-before-response",
         });
         setStreamError(recovery.errorMessage);
       }
@@ -464,6 +658,7 @@ export function useCoachingWorkspace() {
     } finally {
       if (streamController.current === controller) {
         streamController.current = null;
+        activeStreamOwnerKey.current = null;
       }
     }
   }
@@ -473,6 +668,7 @@ export function useCoachingWorkspace() {
     activeTitle: activeConversation?.title ?? "New coaching session",
     accountName:
       sessionStatus === "authenticated" ? session.user.name : "Account",
+    conversationCount: conversationsQuery.data?.length ?? 0,
     conversationsError: conversationsQuery.isError,
     copySubmittedMessage,
     createNewSession,
@@ -501,10 +697,9 @@ export function useCoachingWorkspace() {
     sessionStatus,
     setDraft,
     setSearchQuery,
-    streamError,
     stopGenerating,
+    streamError,
     submissionState,
     toggleSearch,
-    conversationCount: conversationsQuery.data?.length ?? 0,
   };
 }

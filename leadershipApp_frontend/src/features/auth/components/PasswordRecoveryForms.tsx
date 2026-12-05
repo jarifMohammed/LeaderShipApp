@@ -27,6 +27,7 @@ import {
   saveRecoveryEmail,
   saveVerifiedRecoveryCode,
   setResendAvailableAt,
+  subscribePasswordRecoveryState,
   type PasswordRecoveryState,
 } from "@/features/auth/lib/password-recovery";
 
@@ -34,10 +35,6 @@ import { AuthField } from "./AuthFields";
 
 const OTP_LENGTH = 6;
 const RESEND_COOLDOWN_MS = 60_000;
-
-function subscribeToPasswordRecoveryState() {
-  return () => undefined;
-}
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error
@@ -57,7 +54,7 @@ function RecoveryFooter() {
 function useRecoveryState(requireCode = false): PasswordRecoveryState | null {
   const { replace } = useRouter();
   const recoveryStateSnapshot = useSyncExternalStore(
-    subscribeToPasswordRecoveryState,
+    subscribePasswordRecoveryState,
     getPasswordRecoveryStateSnapshot,
     () => null,
   );
@@ -68,6 +65,11 @@ function useRecoveryState(requireCode = false): PasswordRecoveryState | null {
 
   useEffect(() => {
     if (!state || (requireCode && !state.code)) {
+      toast.info(
+        requireCode
+          ? "Please verify your 6-digit recovery code first."
+          : "Enter your email to start password recovery.",
+      );
       replace(requireCode ? "/verify-otp" : "/forgot-password");
     }
   }, [replace, requireCode, state]);

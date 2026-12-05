@@ -15,11 +15,15 @@ export function useManagerObservabilitySummary() {
   });
 }
 
-export function useManagerTraces(limit: number = 50, offset: number = 0) {
+export function useManagerTraces(
+  limit: number = 50,
+  offset: number = 0,
+  options?: { paused?: boolean },
+) {
   return useQuery({
     queryKey: managerQueryKeys.traces(limit, offset),
     queryFn: () => getRecentTraces(limit, offset),
-    refetchInterval: 10_000,
+    refetchInterval: options?.paused ? false : 10_000,
   });
 }
 

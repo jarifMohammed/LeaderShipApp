@@ -73,7 +73,7 @@ function getProfileImage(profile: unknown): string {
 function toSessionToken(response: BackendTokenResponse, image: string) {
   return {
     id: String(response.user.id),
-    name: response.user.full_name,
+    name: userRoleName(response.user.full_name),
     email: response.user.email,
     image,
     role: response.user.role,
@@ -81,7 +81,12 @@ function toSessionToken(response: BackendTokenResponse, image: string) {
     refreshToken: response.refresh_token,
     accessTokenExpires: Date.now() + response.access_token_expires_in * 1000,
     acceptedAgreementVersion: response.user.accepted_agreement_version ?? null,
+    roleCheckedAt: Date.now(),
   };
+}
+
+function userRoleName(fullName: string) {
+  return fullName;
 }
 
 const providers: NextAuthOptions["providers"] = [
@@ -207,6 +212,7 @@ const authOptions: NextAuthOptions = {
           refreshToken: user.refreshToken,
           accessTokenExpires: user.accessTokenExpires,
           acceptedAgreementVersion: user.acceptedAgreementVersion,
+          roleCheckedAt: Date.now(),
         };
       }
 
@@ -225,9 +231,14 @@ const authOptions: NextAuthOptions = {
         };
       }
 
+      if (token.error === "RefreshAccessTokenError") {
+        return token;
+      }
+
+      const REFRESH_SKEW_MS = 10_000;
       if (
         typeof token.accessTokenExpires === "number" &&
-        Date.now() < token.accessTokenExpires
+        Date.now() + REFRESH_SKEW_MS < token.accessTokenExpires
       ) {
         return token;
       }
@@ -241,6 +252,7 @@ const authOptions: NextAuthOptions = {
           accessTokenExpires:
             Date.now() + refreshedTokens.access_token_expires_in * 1000,
           refreshToken: refreshedTokens.refresh_token,
+          error: undefined,
         };
       } catch {
         return {

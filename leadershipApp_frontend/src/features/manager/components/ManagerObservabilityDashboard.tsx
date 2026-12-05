@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +14,8 @@ import { PerClientCostTable } from "./PerClientCostTable";
 import { UnitEconomicsRow } from "./UnitEconomicsRow";
 
 export function ManagerObservabilityDashboard() {
+  const [isInspectingTrace, setIsInspectingTrace] = useState(false);
+
   const {
     data: summary,
     isLoading: loadingSummary,
@@ -23,7 +26,7 @@ export function ManagerObservabilityDashboard() {
   const {
     data: tracesData,
     refetch: refetchTraces,
-  } = useManagerTraces(50, 0);
+  } = useManagerTraces(50, 0, { paused: isInspectingTrace });
 
   const handleRefresh = () => {
     void refetchSummary();
@@ -103,7 +106,10 @@ export function ManagerObservabilityDashboard() {
       {summary && <PerClientCostTable users={summary.per_user_cost} />}
 
       {/* Row 5: Live OpenTelemetry Trace Table */}
-      <LiveTraceInspectorTable traces={tracesData?.items || []} />
+      <LiveTraceInspectorTable
+        traces={tracesData?.items || []}
+        onInspectionChange={setIsInspectingTrace}
+      />
     </div>
   );
 }

@@ -73,6 +73,7 @@ export async function uploadDocument(input: {
   user_email?: string;
   is_global?: boolean;
   file: File;
+  signal?: AbortSignal;
 }): Promise<void> {
   const formData = new FormData();
   formData.append("file", input.file);
@@ -83,7 +84,9 @@ export async function uploadDocument(input: {
     "is_global",
     input.user_email ? "false" : input.is_global ? "true" : "false",
   );
-  await api.post("/admin/documents/upload", formData);
+  await api.post("/admin/documents/upload", formData, {
+    signal: input.signal,
+  });
 }
 
 export async function deleteDocument(id: string): Promise<void> {

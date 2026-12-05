@@ -21,7 +21,7 @@ import {
   useCoachSessions,
   useUploadCoachSession,
 } from "../hooks/useCoachWorkspace";
-import type { CoachSession, SessionProcessingStatus } from "../types";
+import type { SessionProcessingStatus } from "../types";
 
 const statusConfig: Record<
   SessionProcessingStatus,
@@ -54,7 +54,14 @@ const statusConfig: Record<
 };
 
 export function CoachSessionsManager({ userId }: { userId: string | number }) {
-  const { data: sessions, isLoading, isError, refetch } = useCoachSessions(userId);
+  const {
+    data: sessions,
+    isLoading,
+    isError,
+    refetch,
+    isPollingTimedOut,
+    refreshSessions,
+  } = useCoachSessions(userId);
   const uploadSession = useUploadCoachSession(userId);
 
   // Upload dialog state
@@ -64,8 +71,10 @@ export function CoachSessionsManager({ userId }: { userId: string | number }) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Inspect drawer state
-  const [inspectedSession, setInspectedSession] = useState<CoachSession | null>(null);
+  // Inspect drawer state (keeps synced with latest session data if updated while open)
+  const [inspectedSessionId, setInspectedSessionId] = useState<string | null>(null);
+  const inspectedSession =
+    sessions?.find((s) => s.id === inspectedSessionId) ?? null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -232,7 +241,23 @@ export function CoachSessionsManager({ userId }: { userId: string | number }) {
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="space-y-4">
+              {isPollingTimedOut && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <span>
+                    Background session processing is taking longer than expected. Auto-polling paused.
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 bg-white text-xs"
+                    onClick={() => void refreshSessions()}
+                  >
+                    Refresh Status
+                  </Button>
+                </div>
+              )}
+              <div className="divide-y divide-slate-100">
               {sessions.map((sess) => {
                 const conf = statusConfig[sess.processing_status] || {
                   label: sess.processing_status,
@@ -290,7 +315,7 @@ export function CoachSessionsManager({ userId }: { userId: string | number }) {
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => setInspectedSession(sess)}
+                        onClick={() => setInspectedSessionId(sess.id)}
                         disabled={sess.processing_status !== "completed" && !sess.raw_transcript}
                       >
                         Inspect Facts & Transcript
@@ -300,12 +325,13 @@ export function CoachSessionsManager({ userId }: { userId: string | number }) {
                 );
               })}
             </div>
+            </div>
           )}
         </CardContent>
       </Card>
 
       {/* Inspect Session Sheet */}
-      <Sheet open={Boolean(inspectedSession)} onOpenChange={(open) => !open && setInspectedSession(null)}>
+      <Sheet open={Boolean(inspectedSession)} onOpenChange={(open) => !open && setInspectedSessionId(null)}>
         <SheetContent className="sm:max-w-2xl overflow-y-auto">
           {inspectedSession && (
             <>
