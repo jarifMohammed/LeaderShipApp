@@ -175,4 +175,30 @@ describe("Frontend Slice 2: Chat SSE FSM & Multi-Session Draft Persistence", () 
     second.rerender();
     expect(second.result.current.draft).toBe("Draft for new session");
   });
+
+  it("derives streamError cleanly from SubmissionState failure variants and clears it on RESET", async () => {
+    mockedStreamChat.mockRejectedValueOnce(new Error("Network error"));
+
+    const { result } = renderHook(() => useCoachingWorkspace(), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.setDraft("Help me prepare");
+    });
+
+    await act(async () => {
+      await result.current.sendMessage();
+    });
+
+    expect(result.current.submissionState.status).toBe("failed-before-response");
+    expect(result.current.streamError).toBe("Network error");
+
+    act(() => {
+      result.current.createNewSession();
+    });
+
+    expect(result.current.submissionState).toEqual({ status: "idle" });
+    expect(result.current.streamError).toBeNull();
+  });
 });

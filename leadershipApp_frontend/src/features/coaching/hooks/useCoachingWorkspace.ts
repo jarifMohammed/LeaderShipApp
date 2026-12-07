@@ -60,8 +60,9 @@ export type SubmissionAction =
       type: "FAIL_UNKNOWN";
       conversationId?: string;
       draftSnapshot: string;
+      errorMessage?: string;
     }
-  | { type: "FAIL_BEFORE_RESPONSE"; draftSnapshot: string }
+  | { type: "FAIL_BEFORE_RESPONSE"; draftSnapshot: string; errorMessage?: string }
   | { type: "RESET" };
 
 export function submissionReducer(
@@ -111,6 +112,7 @@ export function submissionReducer(
         status: "outcome-unknown",
         conversationId: action.conversationId,
         draftSnapshot: action.draftSnapshot,
+        errorMessage: action.errorMessage,
       };
 
     case "FAIL_BEFORE_RESPONSE":
@@ -124,6 +126,7 @@ export function submissionReducer(
       return {
         status: "failed-before-response",
         draftSnapshot: action.draftSnapshot,
+        errorMessage: action.errorMessage,
       };
 
     case "RESET":
@@ -239,7 +242,6 @@ export function useCoachingWorkspace() {
   const [submissionState, dispatchSubmission] = useReducer(submissionReducer, {
     status: "idle",
   });
-  const [streamError, setStreamError] = useState<string | null>(null);
   const streamController = useRef<AbortController | null>(null);
   const activeStreamOwnerKey = useRef<string | null>(null);
   const pendingResponseTokens = useRef("");
@@ -289,6 +291,10 @@ export function useCoachingWorkspace() {
   const isStreaming =
     submissionState.status === "sending" ||
     submissionState.status === "streaming";
+  const streamError =
+    "errorMessage" in submissionState
+      ? (submissionState.errorMessage ?? null)
+      : null;
 
   // Abort any in-flight stream if the active conversation changes out from under it
   useEffect(() => {
@@ -306,7 +312,6 @@ export function useCoachingWorkspace() {
         responseFrame.current = null;
       }
       setOptimisticMessages([]);
-      setStreamError(null);
       dispatchSubmission({ type: "RESET" });
     }
   }, [draftKey]);
@@ -346,7 +351,6 @@ export function useCoachingWorkspace() {
   function createNewSession() {
     if (isStreaming) return;
     setOptimisticMessages([]);
-    setStreamError(null);
     dispatchSubmission({ type: "RESET" });
     setIsSearchOpen(false);
     router.push("/coaching/new");
@@ -355,7 +359,6 @@ export function useCoachingWorkspace() {
   function selectSession(conversationId: string) {
     if (isStreaming) return;
     setOptimisticMessages([]);
-    setStreamError(null);
     dispatchSubmission({ type: "RESET" });
     setIsSearchOpen(false);
     router.push(`/coaching/${conversationId}`);
@@ -385,7 +388,6 @@ export function useCoachingWorkspace() {
       if (wasSaved) {
         setDraft("");
         dispatchSubmission({ type: "RESET" });
-        setStreamError(null);
       } else {
         setDraft(submissionState.draftSnapshot);
         dispatchSubmission({
@@ -432,7 +434,6 @@ export function useCoachingWorkspace() {
       return false;
     }
     const content = submissionState.draftSnapshot;
-    setStreamError(null);
     return sendMessage(content);
   }
 
@@ -495,7 +496,6 @@ export function useCoachingWorkspace() {
     streamController.current = controller;
     activeStreamOwnerKey.current = submissionDraftKey;
     dispatchSubmission({ type: "START_SEND", draftSnapshot: content });
-    setStreamError(null);
     setOptimisticMessages([userMessage, assistantMessage]);
 
     try {
@@ -640,8 +640,8 @@ export function useCoachingWorkspace() {
           type: "FAIL_UNKNOWN",
           conversationId,
           draftSnapshot: content,
+          errorMessage: recovery.errorMessage ?? undefined,
         });
-        setStreamError(recovery.errorMessage);
       } else {
         setOptimisticMessages([]);
         updateDrafts((currentDrafts) => ({
@@ -651,8 +651,8 @@ export function useCoachingWorkspace() {
         dispatchSubmission({
           type: "FAIL_BEFORE_RESPONSE",
           draftSnapshot: content,
+          errorMessage: recovery.errorMessage ?? undefined,
         });
-        setStreamError(recovery.errorMessage);
       }
       return false;
     } finally {

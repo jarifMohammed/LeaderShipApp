@@ -16,7 +16,7 @@ type RetryableRequestConfig = InternalAxiosRequestConfig & {
 };
 
 let inFlightSessionLookup: Promise<Session | null> | null = null;
-let sessionExpiryNotified = false;
+let lastSessionExpiryNotifiedAt = 0;
 
 async function getSharedSession(): Promise<Session | null> {
   if (inFlightSessionLookup) {
@@ -35,12 +35,10 @@ function extractBearerToken(headerValue: unknown): string | null {
 }
 
 function triggerSessionExpiredOnce(): void {
-  if (!sessionExpiryNotified) {
-    sessionExpiryNotified = true;
+  const now = Date.now();
+  if (now - lastSessionExpiryNotifiedAt >= 2_000) {
+    lastSessionExpiryNotifiedAt = now;
     notifySessionExpired();
-    setTimeout(() => {
-      sessionExpiryNotified = false;
-    }, 2_000);
   }
 }
 

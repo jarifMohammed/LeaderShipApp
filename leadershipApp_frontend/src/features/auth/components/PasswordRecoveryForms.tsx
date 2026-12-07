@@ -138,17 +138,25 @@ export function ForgotPasswordForm() {
   );
 }
 
+type OtpState =
+  | { status: "idle"; error?: string }
+  | { status: "verifying" }
+  | { status: "resending" };
+
 export function OtpForm() {
   const router = useRouter();
   const recoveryState = useRecoveryState();
   const [digits, setDigits] = useState<string[]>(() =>
     Array(OTP_LENGTH).fill(""),
   );
-  const [error, setError] = useState<string>();
-  const [isResending, setIsResending] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [now, setNow] = useState(Date.now());
+  const [otpState, setOtpState] = useState<OtpState>({ status: "idle" });
+  const [now, setNow] = useState(() => Date.now());
   const inputs = useRef<Array<HTMLInputElement | null>>([]);
+
+  const isSubmitting = otpState.status === "verifying";
+  const isResending = otpState.status === "resending";
+  const isBusy = isSubmitting || isResending;
+  const error = otpState.status === "idle" ? otpState.error : undefined;
 
   useEffect(() => {
     if (!recoveryState || recoveryState.resendAvailableAt <= Date.now()) return;
@@ -196,42 +204,41 @@ export function OtpForm() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!recoveryState) return;
+    if (!recoveryState || isBusy) return;
     const code = digits.join("");
     if (code.length !== OTP_LENGTH) {
-      setError("Enter the six-digit code from your email.");
+      setOtpState({
+        status: "idle",
+        error: "Enter the six-digit code from your email.",
+      });
       return;
     }
 
-    setError(undefined);
-    setIsSubmitting(true);
+    setOtpState({ status: "verifying" });
     try {
       await verifyResetOtp(recoveryState.email, code);
       saveVerifiedRecoveryCode(code);
+      setOtpState({ status: "idle" });
       toast.success("Code verified. Choose a new password.");
       router.push("/reset-password");
     } catch (submitError) {
-      setError(getErrorMessage(submitError));
-    } finally {
-      setIsSubmitting(false);
+      setOtpState({ status: "idle", error: getErrorMessage(submitError) });
     }
   }
 
   async function handleResend() {
-    if (!recoveryState || recoveryState.resendAvailableAt > now) return;
-    setError(undefined);
-    setIsResending(true);
+    if (!recoveryState || isBusy || recoveryState.resendAvailableAt > now) return;
+    setOtpState({ status: "resending" });
     try {
       await requestPasswordReset(recoveryState.email);
       const nextState = setResendAvailableAt(Date.now() + RESEND_COOLDOWN_MS);
       if (nextState) setNow(Date.now());
       setDigits(Array(OTP_LENGTH).fill(""));
+      setOtpState({ status: "idle" });
       toast.success("If recovery is available, we sent a new code.");
       inputs.current[0]?.focus();
     } catch (resendError) {
-      setError(getErrorMessage(resendError));
-    } finally {
-      setIsResending(false);
+      setOtpState({ status: "idle", error: getErrorMessage(resendError) });
     }
   }
 
@@ -279,14 +286,14 @@ export function OtpForm() {
       ) : null}
       <Button
         className="auth-primary-button"
-        disabled={isSubmitting}
+        disabled={isBusy}
         type="submit"
       >
         {isSubmitting ? "Verifying code…" : "Verify code"}
       </Button>
       <Button
         className="auth-secondary-button"
-        disabled={isResending || secondsRemaining > 0}
+        disabled={isBusy || secondsRemaining > 0}
         onClick={handleResend}
         type="button"
       >

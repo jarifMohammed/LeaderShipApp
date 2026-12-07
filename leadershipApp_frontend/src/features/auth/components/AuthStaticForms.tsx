@@ -31,16 +31,26 @@ function FooterLink({ children, href }: { children: string; href: string }) {
   );
 }
 
+type SignUpAuthState =
+  | { status: "idle" }
+  | { status: "submitting-credentials" }
+  | { status: "submitting-google" }
+  | { status: "google-error"; message: string };
+
 export function SignUpForm() {
   const router = useRouter();
-  const [googleError, setGoogleError] = useState<string>();
-  const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [authState, setAuthState] = useState<SignUpAuthState>({ status: "idle" });
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [isTermsOpen, setIsTermsOpen] = useState(false);
 
+  const isSubmitting = authState.status === "submitting-credentials";
+  const isGoogleSubmitting = authState.status === "submitting-google";
+  const googleError =
+    authState.status === "google-error" ? authState.message : undefined;
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting || isGoogleSubmitting) return;
     if (!termsAccepted) {
       toast.error(
         "Please accept the Terms and Conditions to create an account.",
@@ -53,37 +63,39 @@ export function SignUpForm() {
     const email = String(formData.get("email") ?? "").trim();
     const password = String(formData.get("password") ?? "");
 
-    setIsSubmitting(true);
+    setAuthState({ status: "submitting-credentials" });
     try {
       await registerUser({ email, fullName, password });
+      setAuthState({ status: "idle" });
       toast.success("Account created. You can log in now.");
       router.push("/login");
     } catch (error) {
+      setAuthState({ status: "idle" });
       toast.error(
         error instanceof Error
           ? error.message
           : "Unable to create your account. Please try again.",
       );
-    } finally {
-      setIsSubmitting(false);
     }
   }
 
   async function handleGoogleSignIn() {
+    if (isSubmitting || isGoogleSubmitting) return;
     if (!termsAccepted) {
       toast.error("Please accept the agreement before continuing with Google.");
       return;
     }
-    setGoogleError(undefined);
-    setIsGoogleSubmitting(true);
+    setAuthState({ status: "submitting-google" });
 
     const response = await signIn("google", {
       callbackUrl: "/",
       redirect: true,
     });
     if (response?.error) {
-      setGoogleError("Unable to start Google sign-in. Please try again.");
-      setIsGoogleSubmitting(false);
+      setAuthState({
+        status: "google-error",
+        message: "Unable to start Google sign-in. Please try again.",
+      });
     }
   }
 

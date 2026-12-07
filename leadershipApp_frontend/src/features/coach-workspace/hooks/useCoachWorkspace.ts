@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getClientConversations,
@@ -93,7 +93,8 @@ export function computeSessionPollingInterval(
 
 export function useCoachSessions(userId: string | number) {
   const pollStartedAtRef = useRef<number | null>(null);
-  const [isPollingTimedOut, setIsPollingTimedOut] = useState(false);
+  const [pollingTimedOut, setPollingTimedOut] = useState(false);
+  const [pollEpoch, setPollEpoch] = useState(0);
 
   const query = useQuery({
     queryKey: coachWorkspaceKeys.sessions(userId),
@@ -106,26 +107,43 @@ export function useCoachSessions(userId: string | number) {
       );
       if (!hasProcessing) {
         pollStartedAtRef.current = null;
-        if (isPollingTimedOut) setIsPollingTimedOut(false);
         return false;
       }
       if (pollStartedAtRef.current === null) {
         pollStartedAtRef.current = Date.now();
       }
-      const interval = computeSessionPollingInterval(
-        data,
-        pollStartedAtRef.current,
-      );
-      if (interval === false && !isPollingTimedOut) {
-        setIsPollingTimedOut(true);
-      }
-      return interval;
+      return computeSessionPollingInterval(data, pollStartedAtRef.current);
     },
   });
 
+  const hasActiveProcessing = Boolean(
+    query.data?.some((s) => ACTIVE_PROCESSING_STATUSES.has(s.processing_status)),
+  );
+
+  useEffect(() => {
+    if (!hasActiveProcessing) {
+      pollStartedAtRef.current = null;
+      return;
+    }
+
+    const elapsed =
+      pollStartedAtRef.current !== null ? Date.now() - pollStartedAtRef.current : 0;
+    const remaining = Math.max(0, MAX_SESSION_POLL_MS - elapsed);
+    const timer = window.setTimeout(() => {
+      setPollingTimedOut(true);
+    }, remaining);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [hasActiveProcessing, pollEpoch]);
+
+  const isPollingTimedOut = hasActiveProcessing && pollingTimedOut;
+
   const refreshSessions = () => {
     pollStartedAtRef.current = Date.now();
-    setIsPollingTimedOut(false);
+    setPollingTimedOut(false);
+    setPollEpoch((epoch) => epoch + 1);
     return query.refetch();
   };
 

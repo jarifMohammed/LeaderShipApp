@@ -30,9 +30,14 @@ export type SubmissionState =
   | {
       conversationId?: string;
       draftSnapshot: string;
+      errorMessage?: string;
       status: "outcome-unknown";
     }
-  | { draftSnapshot: string; status: "failed-before-response" };
+  | {
+      draftSnapshot: string;
+      errorMessage?: string;
+      status: "failed-before-response";
+    };
 
 export type CoachingConversation = {
   createdAt: string;

@@ -29,22 +29,34 @@ import {
 
 import { AuthField } from "./AuthFields";
 
+type ExpiryDialogState =
+  | { status: "closed" }
+  | { status: "open"; error?: string }
+  | { status: "submitting" };
+
 export function SessionExpiryBoundary({ children }: { children: ReactNode }) {
   const { data: session, update } = useSession();
-  const [isOpen, setIsOpen] = useState(false);
-  const [error, setError] = useState<string>();
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const handledExpiry = useRef(false);
+  const [dialogState, setDialogState] = useState<ExpiryDialogState>({
+    status: "closed",
+  });
+  const dialogStatusRef = useRef<ExpiryDialogState["status"]>("closed");
+
+  const setSyncedDialogState = useCallback((next: ExpiryDialogState) => {
+    dialogStatusRef.current = next.status;
+    setDialogState(next);
+  }, []);
+
+  const isOpen = dialogState.status !== "closed";
+  const isSubmitting = dialogState.status === "submitting";
+  const error = dialogState.status === "open" ? dialogState.error : undefined;
 
   const openExpiredSession = useCallback(() => {
-    if (handledExpiry.current) return;
+    if (dialogStatusRef.current !== "closed") return;
 
-    handledExpiry.current = true;
-    notifySessionExpired();
-    setIsOpen(true);
+    setSyncedDialogState({ status: "open" });
     toast.warning("Your session expired. Please sign in again.");
     void signOut({ redirect: false });
-  }, []);
+  }, [setSyncedDialogState]);
 
   useEffect(() => {
     window.addEventListener(AUTH_SESSION_EXPIRED_EVENT, openExpiredSession);
@@ -56,13 +68,20 @@ export function SessionExpiryBoundary({ children }: { children: ReactNode }) {
   }, [openExpiredSession]);
 
   useEffect(() => {
-    if (session?.error === "RefreshAccessTokenError") openExpiredSession();
-  }, [openExpiredSession, session?.error]);
+    if (
+      session?.error === "RefreshAccessTokenError" &&
+      dialogStatusRef.current === "closed"
+    ) {
+      notifySessionExpired();
+    }
+  }, [session?.error]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting) return;
+
     const formData = new FormData(event.currentTarget);
-    setIsSubmitting(true);
+    setSyncedDialogState({ status: "submitting" });
     try {
       const response = await signIn("credentials", {
         callbackUrl: window.location.pathname,
@@ -72,18 +91,22 @@ export function SessionExpiryBoundary({ children }: { children: ReactNode }) {
       });
 
       if (!response?.ok) {
-        setError("Invalid email or password.");
+        setSyncedDialogState({
+          status: "open",
+          error: "Invalid email or password.",
+        });
         return;
       }
 
       await update();
       restoreSessionDraft();
-      handledExpiry.current = false;
-      setError(undefined);
-      setIsOpen(false);
+      setSyncedDialogState({ status: "closed" });
       toast.success("You are signed in again.");
-    } finally {
-      setIsSubmitting(false);
+    } catch {
+      setSyncedDialogState({
+        status: "open",
+        error: "Unable to sign in. Please try again.",
+      });
     }
   }
 

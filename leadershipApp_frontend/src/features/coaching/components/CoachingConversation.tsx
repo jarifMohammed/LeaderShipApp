@@ -116,8 +116,11 @@ export function CoachingConversation({
   const messageLogRef = useRef<HTMLDivElement>(null);
 
   const [showAllStarters, setShowAllStarters] = useState(false);
-  const [isNearBottom, setIsNearBottom] = useState(true);
-  const [hasUnreadMessages, setHasUnreadMessages] = useState(false);
+  const [scrollViewportState, setScrollViewportState] = useState<
+    "following" | "scrolled-up" | "unread"
+  >("following");
+  const isNearBottom = scrollViewportState === "following";
+  const hasUnreadMessages = scrollViewportState === "unread";
 
   const activeConversationRef = useRef<string | null>(activeConversationId);
 
@@ -180,8 +183,7 @@ export function CoachingConversation({
       scrollStateFrameRef.current = requestAnimationFrame(() => {
         scrollStateFrameRef.current = null;
 
-        setIsNearBottom(true);
-        setHasUnreadMessages(false);
+        setScrollViewportState("following");
       });
     }
 
@@ -207,7 +209,9 @@ export function CoachingConversation({
 
       scrollStateFrameRef.current = requestAnimationFrame(() => {
         scrollStateFrameRef.current = null;
-        setHasUnreadMessages(true);
+        setScrollViewportState((current) =>
+          current === "scrolled-up" ? "unread" : current,
+        );
       });
     }
   }, [
@@ -236,13 +240,12 @@ export function CoachingConversation({
       messageLog.scrollHeight - messageLog.scrollTop - messageLog.clientHeight <
       40;
 
-    setIsNearBottom((current) =>
-      current === isAtBottom ? current : isAtBottom,
-    );
-
-    if (isAtBottom) {
-      setHasUnreadMessages(false);
-    }
+    setScrollViewportState((current) => {
+      if (isAtBottom) {
+        return current === "following" ? current : "following";
+      }
+      return current === "following" ? "scrolled-up" : current;
+    });
   }
 
   function jumpToLatest() {
@@ -252,8 +255,7 @@ export function CoachingConversation({
       return;
     }
 
-    setIsNearBottom(true);
-    setHasUnreadMessages(false);
+    setScrollViewportState("following");
 
     messageLog.scrollTo({
       top: messageLog.scrollHeight,

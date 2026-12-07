@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -16,12 +16,32 @@ import {
 import { AuthField } from "./AuthFields";
 import Image from "next/image";
 
+type LoginState =
+  | { status: "idle" }
+  | { status: "submitting-credentials" }
+  | { status: "submitting-google" }
+  | { status: "success" }
+  | { status: "error"; message: string };
+
 export function LoginForm() {
   const searchParams = useSearchParams();
-  const [error, setError] = useState<string>();
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
+  const [loginState, setLoginState] = useState<LoginState>({ status: "idle" });
+  const redirectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const isSuccess = loginState.status === "success";
+  const isSubmitting = loginState.status === "submitting-credentials";
+  const isGoogleSubmitting = loginState.status === "submitting-google";
+  const isBusy = isSubmitting || isGoogleSubmitting || isSuccess;
+  const error = loginState.status === "error" ? loginState.message : undefined;
 
   function getCallbackUrl() {
     const callbackUrl = searchParams.get("callbackUrl");
@@ -32,13 +52,14 @@ export function LoginForm() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isBusy) return;
+
     const formData = new FormData(event.currentTarget);
     const email = String(formData.get("email") ?? "");
     const password = String(formData.get("password") ?? "");
     const callbackUrl = getCallbackUrl();
 
-    setError(undefined);
-    setIsSubmitting(true);
+    setLoginState({ status: "submitting-credentials" });
 
     const response = await signIn("credentials", {
       callbackUrl,
@@ -47,35 +68,34 @@ export function LoginForm() {
       redirect: false,
     });
 
-    setIsSubmitting(false);
-
     if (response?.ok) {
       recordLoginSuccessToast();
-      setIsSuccess(true);
-      window.setTimeout(
-        () => navigateToAuthenticatedDestination(callbackUrl),
-        200,
-      );
+      setLoginState({ status: "success" });
+      redirectTimerRef.current = window.setTimeout(() => {
+        redirectTimerRef.current = null;
+        navigateToAuthenticatedDestination(callbackUrl);
+      }, 200);
       return;
     }
 
-    const message = "Invalid email or password.";
-    setError(message);
+    setLoginState({ status: "error", message: "Invalid email or password." });
   }
 
   async function handleGoogleSignIn() {
+    if (isBusy) return;
+
     const callbackUrl = getCallbackUrl();
 
-    setError(undefined);
-    setIsGoogleSubmitting(true);
+    setLoginState({ status: "submitting-google" });
     recordLoginSuccessToast();
 
     const response = await signIn("google", { callbackUrl, redirect: true });
     if (response?.error) {
       clearLoginSuccessToast();
-      const message = "Unable to start Google sign-in. Please try again.";
-      setError(message);
-      setIsGoogleSubmitting(false);
+      setLoginState({
+        status: "error",
+        message: "Unable to start Google sign-in. Please try again.",
+      });
     }
   }
 
