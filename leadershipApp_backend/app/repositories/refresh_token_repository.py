@@ -36,9 +36,23 @@ class RefreshTokenRepository:
         )
         return result.scalar_one_or_none()
 
-    async def revoke(self, db: AsyncSession, token: RefreshToken) -> None:
-        token.revoked_at = datetime.utcnow()
+    async def revoke(self, db: AsyncSession, token: RefreshToken) -> bool:
+        now = datetime.utcnow()
+        if getattr(token, "id", None) is not None:
+            result = await db.execute(
+                update(RefreshToken)
+                .where(
+                    RefreshToken.id == token.id,
+                    RefreshToken.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
+            if getattr(result, "rowcount", 1) == 0:
+                await db.commit()
+                return False
+        token.revoked_at = now
         await db.commit()
+        return True
 
     async def revoke_family(self, db: AsyncSession, family_id: str) -> None:
         await db.execute(

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 import json
 import logging
@@ -7,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import require_admin
@@ -17,6 +19,7 @@ from app.core.state_machines import (
     validate_client_goal_state,
     validate_client_goal_transition,
 )
+from app.db.database import AsyncSessionLocal
 from app.db.session import get_db
 from app.models.client_goal import ClientGoal
 from app.models.client_memory_event import ClientMemoryEvent
@@ -265,7 +268,14 @@ async def create_client_goal(
     )
     db.add(mem_event)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="A goal with this title already exists for this client.",
+        ) from exc
     await db.refresh(new_goal)
 
     return ClientGoalResponse(
@@ -324,14 +334,18 @@ async def update_client_goal(
     except InvalidStateTransitionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    updates: Dict[str, Any] = {
+        "version": current_version + 1,
+        "updated_at": datetime.now(timezone.utc),
+    }
     if request.title is not None:
-        goal.title = request.title
+        updates["title"] = request.title
     if request.description is not None:
-        goal.description = request.description
+        updates["description"] = request.description
     if request.status is not None:
-        goal.status = next_status
+        updates["status"] = next_status
     if request.readiness_stage is not None:
-        goal.readiness_stage = next_readiness
+        updates["readiness_stage"] = next_readiness
     if request.evidence_quote:
         ev_log = list(goal.evidence_log or [])
         ev_log.append({
@@ -339,10 +353,27 @@ async def update_client_goal(
             "admin_name": current_admin.full_name,
             "quote": request.evidence_quote,
         })
-        goal.evidence_log = ev_log
+        updates["evidence_log"] = ev_log
 
-    goal.version = current_version + 1
-    goal.updated_at = datetime.now(timezone.utc)
+    cas_stmt = (
+        update(ClientGoal)
+        .where(
+            ClientGoal.id == parsed_id,
+            ClientGoal.user_id == user_id,
+            ClientGoal.version == current_version,
+        )
+        .values(**updates)
+    )
+    cas_res = await db.execute(cas_stmt)
+    if getattr(cas_res, "rowcount", 1) == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Goal was modified concurrently; refresh and retry.",
+        )
+
+    for key, value in updates.items():
+        setattr(goal, key, value)
+
     await db.commit()
     await db.refresh(goal)
 
@@ -440,8 +471,15 @@ async def upload_coach_session(
     await db.commit()
     await db.refresh(coach_session)
 
-    # Trigger outbox relay publish
-    asyncio.create_task(OutboxRelay.publish_pending(db))
+    # Trigger outbox relay publish inside an independent session
+    async def _publish_outbox() -> None:
+        try:
+            async with AsyncSessionLocal() as outbox_db:
+                await OutboxRelay.publish_pending(outbox_db)
+        except Exception as exc:
+            logger.warning("Background outbox publish failed after upload: %s", exc)
+
+    asyncio.create_task(_publish_outbox())
 
     return CoachSessionResponse(
         id=str(coach_session.id),

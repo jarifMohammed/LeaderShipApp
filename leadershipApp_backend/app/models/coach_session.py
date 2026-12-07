@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UUID, JSON
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Text, UUID, JSON
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
 from app.db.base import Base
@@ -9,6 +9,12 @@ JSON_TYPE = JSON().with_variant(JSONB, "postgresql")
 
 class CoachSession(Base):
     __tablename__ = "coach_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "processing_status IN ('queued', 'transcribing', 'extracting', 'indexing', 'completed', 'failed')",
+            name="ck_coach_sessions_processing_status",
+        ),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(

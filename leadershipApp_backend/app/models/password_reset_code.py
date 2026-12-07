@@ -27,3 +27,11 @@ class PasswordResetCode(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_consumed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    @property
+    def lifecycle_state(self) -> str:
+        if self.is_consumed or self.used_at is not None:
+            return "consumed"
+        if self.verified_at is not None:
+            return "verified"
+        return "pending"

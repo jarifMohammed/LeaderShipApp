@@ -90,8 +90,7 @@ async def _get_reset_record(
     now = _utcnow()
     if (
         not reset_code
-        or reset_code.used_at is not None
-        or getattr(reset_code, "is_consumed", False)
+        or reset_code.lifecycle_state == "consumed"
         or reset_code.expires_at <= now
         or reset_code.attempt_count >= settings.PASSWORD_RESET_MAX_ATTEMPTS
     ):
@@ -253,7 +252,9 @@ async def verify_reset_otp(
     user, reset_code = await _get_reset_record(db, request.email)
     now = await _validate_reset_code(db, user, reset_code, request.code)
     if reset_code.verified_at is None:
-        await password_reset_code_repo.mark_verified(db, reset_code, now)
+        marked = await password_reset_code_repo.mark_verified(db, reset_code, now)
+        if marked is False:
+            raise _invalid_reset_code()
         await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -279,6 +280,23 @@ async def reset_password(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+async def _revoke_compromised_family(db: AsyncSession, token: RefreshToken) -> None:
+    logger.warning(
+        "Refresh token reuse detected for user_id=%s family_id=%s; revoking family",
+        token.user_id,
+        token.family_id,
+    )
+    if token.family_id:
+        await refresh_token_repo.revoke_family(db, token.family_id)
+    else:
+        await refresh_token_repo.revoke_all_for_user(db, token.user_id)
+    compromised_user = await user_repo.get_by_id(db, token.user_id)
+    if compromised_user is not None:
+        current_tv = getattr(compromised_user, "token_version", 1)
+        compromised_user.token_version = (current_tv if isinstance(current_tv, int) else 1) + 1
+        await db.commit()
+
+
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh_tokens(
     request: RefreshTokenRequest,
@@ -289,20 +307,7 @@ async def refresh_tokens(
     if not stored_token:
         replayed = await refresh_token_repo.get_by_hash(db, token_hash)
         if isinstance(replayed, RefreshToken) and replayed.revoked_at is not None:
-            logger.warning(
-                "Refresh token reuse detected for user_id=%s family_id=%s; revoking family",
-                replayed.user_id,
-                replayed.family_id,
-            )
-            if replayed.family_id:
-                await refresh_token_repo.revoke_family(db, replayed.family_id)
-            else:
-                await refresh_token_repo.revoke_all_for_user(db, replayed.user_id)
-            compromised_user = await user_repo.get_by_id(db, replayed.user_id)
-            if compromised_user is not None:
-                current_tv = getattr(compromised_user, "token_version", 1)
-                compromised_user.token_version = (current_tv if isinstance(current_tv, int) else 1) + 1
-                await db.commit()
+            await _revoke_compromised_family(db, replayed)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid refresh token",
@@ -321,7 +326,13 @@ async def refresh_tokens(
             detail="Invalid refresh token",
         )
 
-    await refresh_token_repo.revoke(db, stored_token)
+    revoked = await refresh_token_repo.revoke(db, stored_token)
+    if revoked is False:
+        await _revoke_compromised_family(db, stored_token)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid refresh token",
+        )
     if stored_token.family_id:
         return await _issue_tokens(db, user, family_id=stored_token.family_id)
     return await _issue_tokens(db, user)

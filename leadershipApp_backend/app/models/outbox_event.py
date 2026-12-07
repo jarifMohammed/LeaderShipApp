@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, DateTime, Integer, String, UUID, JSON
+from sqlalchemy import CheckConstraint, Column, DateTime, Integer, String, UUID, JSON
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
 from app.db.base import Base
@@ -9,6 +9,12 @@ JSON_TYPE = JSON().with_variant(JSONB, "postgresql")
 
 class OutboxEvent(Base):
     __tablename__ = "outbox_events"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'published', 'failed')",
+            name="ck_outbox_events_status",
+        ),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     event_type = Column(String(100), nullable=False, index=True)

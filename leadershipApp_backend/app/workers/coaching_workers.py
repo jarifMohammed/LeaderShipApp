@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -14,12 +15,15 @@ from app.core.events import DomainEvent, get_event_bus
 from app.core.llm import LLMService
 from app.core.outbox import OutboxRelay
 from app.core.state_machines import (
+    COACH_SESSION_TRANSITIONS,
+    DOCUMENT_TRANSITIONS,
     InvalidStateTransitionError,
     map_action_context_to_goal,
     transition_coach_session,
     transition_document_status,
     validate_client_goal_state,
     validate_client_goal_transition,
+    validate_transition,
 )
 from app.core.vector_store import VectorStore
 from app.core.idempotency import idempotent_event
@@ -35,6 +39,48 @@ from app.services.embedding_service import EmbeddingService
 from app.prompts import get_prompt_loader
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_utc_timestamp(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    return None
+
+
+def _is_older_than(event_ts: Optional[datetime], watermark: Any) -> bool:
+    if event_ts is None:
+        return False
+    watermark_ts = _parse_utc_timestamp(watermark)
+    return watermark_ts is not None and event_ts < watermark_ts
+
+
+async def _insert_goal_or_fetch_existing(
+    db: AsyncSession,
+    new_goal: ClientGoal,
+    user_id: int,
+    title: str,
+) -> Optional[ClientGoal]:
+    try:
+        async with db.begin_nested():
+            db.add(new_goal)
+            await db.flush()
+        return None
+    except IntegrityError:
+        res = await db.execute(
+            select(ClientGoal).where(
+                ClientGoal.user_id == user_id,
+                ClientGoal.title == title,
+            )
+        )
+        return res.scalar_one_or_none()
 
 
 class CoachingEventConsumers:
@@ -82,6 +128,7 @@ class CoachingEventConsumers:
         assistant_response = payload.get("assistant_response", "")
         working_state = payload.get("working_state", {})
         turn_diagnostics = payload.get("turn_diagnostics", {})
+        event_ts = _parse_utc_timestamp(payload.get("timestamp") or getattr(event, "timestamp", None))
 
         async with AsyncSessionLocal() as db:
             try:
@@ -109,15 +156,21 @@ class CoachingEventConsumers:
                 next_experiment = working_state.get("next_experiment") or ""
 
                 diffs = {}
-                # Update patterns if new discovery exists
-                if primary_discovery:
-                    patterns = dict(profile.leadership_style_and_patterns or {})
-                    recent_discoveries = patterns.get("recent_discoveries", [])
+                patterns = dict(profile.leadership_style_and_patterns or {})
+                stale_for_profile = _is_older_than(event_ts, patterns.get("last_event_timestamp"))
+
+                # Update patterns if event is in-order and a new discovery exists
+                if primary_discovery and not stale_for_profile:
+                    recent_discoveries = list(patterns.get("recent_discoveries", []))
                     if primary_discovery not in recent_discoveries:
                         recent_discoveries.append(primary_discovery)
                         patterns["recent_discoveries"] = recent_discoveries[-10:]
-                        profile.leadership_style_and_patterns = patterns
                         diffs["new_discovery"] = primary_discovery
+
+                if event_ts is not None and not stale_for_profile and (diffs or "last_event_timestamp" not in patterns):
+                    patterns["last_event_timestamp"] = event_ts.isoformat()
+                if diffs:
+                    profile.leadership_style_and_patterns = patterns
 
                 # 3. Handle Goal Alignment (Cycles 4 & 5 readiness) with State Matrix + Optimistic CAS
                 action_context = working_state.get("action_context") or turn_diagnostics.get("action_context") or []
@@ -131,15 +184,45 @@ class CoachingEventConsumers:
                             act.get("readiness"),
                         )
 
-                        # Check existing goal
+                        # Check existing goal (with savepoint conflict fallback on concurrent insert)
+                        goal_title = action_title[:255]
                         goal_stmt = select(ClientGoal).where(
                             ClientGoal.user_id == user_id,
-                            ClientGoal.title == action_title[:255],
+                            ClientGoal.title == goal_title,
                         )
                         goal_res = await db.execute(goal_stmt)
                         existing_goal = goal_res.scalar_one_or_none()
 
+                        if not existing_goal:
+                            new_goal = ClientGoal(
+                                id=uuid.uuid4(),
+                                user_id=user_id,
+                                title=goal_title,
+                                description=f"Goal identified in coaching conversation {conversation_id}",
+                                status=act_status,
+                                readiness_stage=act_readiness,
+                                source_type="ai_chat",
+                                source_id=conversation_id,
+                                version=1,
+                                evidence_log=[{
+                                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                                    "conversation_id": conversation_id,
+                                    "status": act_status,
+                                    "readiness": act_readiness,
+                                    "quote": user_message[:300],
+                                }],
+                            )
+                            existing_goal = await _insert_goal_or_fetch_existing(
+                                db, new_goal, user_id, goal_title
+                            )
+
                         if existing_goal:
+                            if _is_older_than(event_ts, getattr(existing_goal, "updated_at", None)):
+                                logger.info(
+                                    "Skipping out-of-order chat.turn.completed update for ClientGoal %s",
+                                    existing_goal.id,
+                                )
+                                continue
                             try:
                                 validate_client_goal_transition(existing_goal.status, act_status)
                                 validate_client_goal_state(act_status, act_readiness)
@@ -182,26 +265,6 @@ class CoachingEventConsumers:
                                     existing_goal.id,
                                 )
                                 continue
-                        else:
-                            new_goal = ClientGoal(
-                                id=uuid.uuid4(),
-                                user_id=user_id,
-                                title=action_title[:255],
-                                description=f"Goal identified in coaching conversation {conversation_id}",
-                                status=act_status,
-                                readiness_stage=act_readiness,
-                                source_type="ai_chat",
-                                source_id=conversation_id,
-                                version=1,
-                                evidence_log=[{
-                                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                                    "conversation_id": conversation_id,
-                                    "status": act_status,
-                                    "readiness": act_readiness,
-                                    "quote": user_message[:300],
-                                }],
-                            )
-                            db.add(new_goal)
                         diffs["goal_aligned"] = action_title
 
                 # 4. Record audit memory event if diffs occurred
@@ -275,8 +338,35 @@ class CoachingEventConsumers:
                 logger.warning("CoachSession %s not found", session_id)
                 return
 
+            if session.processing_status != "queued":
+                logger.info(
+                    "Skipping coach.session.uploaded for session %s in status '%s'",
+                    session_id,
+                    session.processing_status,
+                )
+                return
+
             try:
-                transition_coach_session(session, "transcribing")
+                validate_transition(
+                    "CoachSession",
+                    session.processing_status,
+                    "transcribing",
+                    COACH_SESSION_TRANSITIONS,
+                )
+                now = datetime.now(timezone.utc)
+                claim_res = await db.execute(
+                    update(CoachSession)
+                    .where(
+                        CoachSession.id == session.id,
+                        CoachSession.processing_status == "queued",
+                    )
+                    .values(processing_status="transcribing", processing_heartbeat=now)
+                )
+                if getattr(claim_res, "rowcount", 1) == 0:
+                    logger.info("CoachSession %s already claimed by another worker", session_id)
+                    return
+                session.processing_status = "transcribing"
+                session.processing_heartbeat = now
                 await db.commit()
 
                 transcript = ""
@@ -314,27 +404,27 @@ class CoachingEventConsumers:
 
                 session.raw_transcript = transcript
                 transition_coach_session(session, "extracting")
-                await db.commit()
-
-                # Dispatch next event
-                bus = get_event_bus()
-                await bus.publish(
-                    DomainEvent(
-                        event_type="coach.session.transcribed",
-                        tenant_user_id=user_id,
-                        payload={
-                            "session_id": str(session.id),
-                            "user_id": user_id,
-                            "transcript": transcript,
-                            "title": session.title,
-                        },
-                    )
+                await OutboxRelay.enqueue(
+                    db=db,
+                    event_type="coach.session.transcribed",
+                    tenant_user_id=user_id,
+                    payload={
+                        "session_id": str(session.id),
+                        "user_id": user_id,
+                        "transcript": transcript,
+                        "title": session.title,
+                    },
                 )
+                await db.commit()
 
             except Exception as e:
                 logger.exception("Failed in coach.session.uploaded for session %s: %s", session_id, e)
-                transition_coach_session(session, "failed", error_message=str(e))
-                await db.commit()
+                await db.rollback()
+                res_retry = await db.execute(select(CoachSession).where(CoachSession.id == session_id))
+                failed_session = res_retry.scalar_one_or_none() or session
+                if failed_session.processing_status in {"queued", "transcribing", "extracting", "indexing"}:
+                    transition_coach_session(failed_session, "failed", error_message=str(e))
+                    await db.commit()
 
     # -------------------------------------------------------------------------
     # 3. Event: coach.session.transcribed
@@ -370,6 +460,13 @@ class CoachingEventConsumers:
             res = await db.execute(stmt)
             session = res.scalar_one_or_none()
             if not session:
+                return
+            if session.processing_status != "extracting":
+                logger.info(
+                    "Skipping coach.session.transcribed for session %s in status '%s'",
+                    session_id,
+                    session.processing_status,
+                )
                 return
 
             try:
@@ -431,10 +528,38 @@ Output ONLY valid JSON:"""
                         "longitudinal_goals": [],
                     }
 
-                # Update CoachSession record
-                session.extracted_summary = extracted_json.get("executive_summary", "")
+                # Atomically transition CoachSession from extracting -> indexing before mutating profile/goals
+                validate_transition(
+                    "CoachSession",
+                    session.processing_status,
+                    "indexing",
+                    COACH_SESSION_TRANSITIONS,
+                )
+                extracted_summary = extracted_json.get("executive_summary", "")
+                now = datetime.now(timezone.utc)
+                index_res = await db.execute(
+                    update(CoachSession)
+                    .where(
+                        CoachSession.id == session.id,
+                        CoachSession.processing_status == "extracting",
+                    )
+                    .values(
+                        extracted_summary=extracted_summary,
+                        extracted_facts=extracted_json,
+                        processing_status="indexing",
+                        processing_heartbeat=now,
+                    )
+                )
+                if getattr(index_res, "rowcount", 1) == 0:
+                    logger.warning(
+                        "Skipping indexing for CoachSession %s; concurrent state transition detected",
+                        session_id,
+                    )
+                    return
+                session.extracted_summary = extracted_summary
                 session.extracted_facts = extracted_json
-                transition_coach_session(session, "indexing")
+                session.processing_status = "indexing"
+                session.processing_heartbeat = now
                 await db.commit()
 
                 # Update ClientMemoryProfile
@@ -484,12 +609,7 @@ Output ONLY valid JSON:"""
                         "session_id": str(session.id),
                         "quote": f"Identified in coach session '{title}'",
                     }
-                    if existing_goal:
-                        ev_log = list(existing_goal.evidence_log or [])
-                        if not any(e.get("session_id") == str(session.id) for e in ev_log):
-                            ev_log.append(evidence_entry)
-                            existing_goal.evidence_log = ev_log[-20:]
-                    else:
+                    if not existing_goal:
                         goal_status, goal_readiness = map_action_context_to_goal(
                             "committed", g.get("readiness_stage", "preparing")
                         )
@@ -505,7 +625,14 @@ Output ONLY valid JSON:"""
                             version=1,
                             evidence_log=[evidence_entry],
                         )
-                        db.add(new_goal)
+                        existing_goal = await _insert_goal_or_fetch_existing(
+                            db, new_goal, user_id, g_title
+                        )
+                    if existing_goal:
+                        ev_log = list(existing_goal.evidence_log or [])
+                        if not any(e.get("session_id") == str(session.id) for e in ev_log):
+                            ev_log.append(evidence_entry)
+                            existing_goal.evidence_log = ev_log[-20:]
 
                 # Record Memory Event
                 mem_event = ClientMemoryEvent(
@@ -539,7 +666,31 @@ Output ONLY valid JSON:"""
                     ]
                     await self.vector_store.add_vectors(vectors, metadata_list)
 
-                transition_coach_session(session, "completed")
+                validate_transition(
+                    "CoachSession",
+                    session.processing_status,
+                    "completed",
+                    COACH_SESSION_TRANSITIONS,
+                )
+                complete_res = await db.execute(
+                    update(CoachSession)
+                    .where(
+                        CoachSession.id == session.id,
+                        CoachSession.processing_status == "indexing",
+                    )
+                    .values(
+                        processing_status="completed",
+                        processing_heartbeat=None,
+                    )
+                )
+                if getattr(complete_res, "rowcount", 1) == 0:
+                    logger.warning(
+                        "Skipping completion for CoachSession %s; concurrent state transition detected",
+                        session_id,
+                    )
+                    return
+                session.processing_status = "completed"
+                session.processing_heartbeat = None
                 await db.commit()
                 logger.info("Successfully completed processing for CoachSession %s", session_id)
 
@@ -548,8 +699,9 @@ Output ONLY valid JSON:"""
                 await db.rollback()
                 res_retry = await db.execute(select(CoachSession).where(CoachSession.id == session_id))
                 failed_session = res_retry.scalar_one_or_none() or session
-                transition_coach_session(failed_session, "failed", error_message=str(e))
-                await db.commit()
+                if failed_session.processing_status in {"queued", "transcribing", "extracting", "indexing"}:
+                    transition_coach_session(failed_session, "failed", error_message=str(e))
+                    await db.commit()
 
     # -------------------------------------------------------------------------
     # 4. Event: document.global.uploaded
@@ -573,11 +725,24 @@ Output ONLY valid JSON:"""
             stmt = select(Document).where(Document.id == document_id)
             res = await db.execute(stmt)
             doc = res.scalar_one_or_none()
-            if not doc:
+            if not doc or not doc.is_active or doc.status == "deleting":
                 return
 
             try:
-                transition_document_status(doc, "processing")
+                validate_transition("Document", doc.status, "processing", DOCUMENT_TRANSITIONS)
+                claim_res = await db.execute(
+                    update(Document)
+                    .where(
+                        Document.id == doc.id,
+                        Document.is_active.is_(True),
+                        Document.status.in_(("processing", "failed")),
+                    )
+                    .values(status="processing")
+                )
+                if getattr(claim_res, "rowcount", 1) == 0:
+                    logger.info("Document %s is no longer active/processable; skipping", document_id)
+                    return
+                doc.status = "processing"
                 await db.commit()
 
                 # Extract text
@@ -597,9 +762,7 @@ Output ONLY valid JSON:"""
                 # Chunk
                 chunks = self.document_service._chunk_text(text)
                 if not chunks:
-                    transition_document_status(doc, "completed")
-                    doc.chunk_count = 0
-                    await db.commit()
+                    await self._finalize_document_status(db, doc, "completed", chunk_count=0)
                     return
 
                 # Embed
@@ -631,18 +794,58 @@ Output ONLY valid JSON:"""
                 # Index in Qdrant with scope: global_playbook
                 await self.vector_store.add_vectors(vectors, metadata_list)
 
-                transition_document_status(doc, "completed")
-                doc.chunk_count = len(chunks)
-                await db.commit()
-                logger.info("Successfully indexed global document %s (%d chunks)", doc.id, len(chunks))
+                if await self._finalize_document_status(db, doc, "completed", chunk_count=len(chunks)):
+                    logger.info("Successfully indexed global document %s (%d chunks)", doc.id, len(chunks))
 
             except Exception as e:
                 logger.exception("Async document processing failed for %s: %s", document_id, e)
-                transition_document_status(doc, "failed")
-                meta = dict(doc.doc_metadata or {})
-                meta["error_message"] = str(e)
-                doc.doc_metadata = meta
-                await db.commit()
+                await self._finalize_document_status(db, doc, "failed", error_message=str(e))
+
+    async def _finalize_document_status(
+        self,
+        db: AsyncSession,
+        doc: Document,
+        target_status: str,
+        *,
+        chunk_count: Optional[int] = None,
+        error_message: Optional[str] = None,
+    ) -> bool:
+        """Atomically finalizes a processing document only if it was not deactivated or deleted."""
+        validate_transition("Document", doc.status, target_status, DOCUMENT_TRANSITIONS)
+        values: Dict[str, Any] = {"status": target_status}
+        if chunk_count is not None:
+            values["chunk_count"] = chunk_count
+        next_meta = None
+        if error_message is not None:
+            next_meta = dict(doc.doc_metadata or {})
+            next_meta["error_message"] = error_message
+            values["doc_metadata"] = next_meta
+
+        res = await db.execute(
+            update(Document)
+            .where(
+                Document.id == doc.id,
+                Document.is_active.is_(True),
+                Document.status == "processing",
+            )
+            .values(**values)
+        )
+        if getattr(res, "rowcount", 1) == 0:
+            logger.warning(
+                "Skipping '%s' update for Document %s; concurrent delete or state change occurred",
+                target_status,
+                doc.id,
+            )
+            await db.rollback()
+            return False
+
+        doc.status = target_status
+        if chunk_count is not None:
+            doc.chunk_count = chunk_count
+        if next_meta is not None:
+            doc.doc_metadata = next_meta
+        await db.commit()
+        return True
 
 
 async def recover_stuck_coach_sessions(

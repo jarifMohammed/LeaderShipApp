@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UUID
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Text, UUID
 from sqlalchemy.sql import func
 
 from app.db.base import Base
@@ -8,6 +8,12 @@ from app.db.base import Base
 
 class CoachingSummary(Base):
     __tablename__ = "coaching_summaries"
+    __table_args__ = (
+        CheckConstraint(
+            "generation_status IN ('current', 'stale', 'generating', 'failed')",
+            name="ck_coaching_summaries_generation_status",
+        ),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     conversation_id = Column(

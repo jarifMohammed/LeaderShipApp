@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.password_reset_code import PasswordResetCode
@@ -44,7 +44,10 @@ class PasswordResetCodeRepository:
             update(PasswordResetCode)
             .where(
                 PasswordResetCode.user_id == user_id,
-                PasswordResetCode.used_at.is_(None),
+                or_(
+                    PasswordResetCode.used_at.is_(None),
+                    PasswordResetCode.is_consumed.is_(False),
+                ),
             )
             .values(used_at=now, is_consumed=True)
         )
@@ -71,9 +74,23 @@ class PasswordResetCodeRepository:
         db: AsyncSession,
         code: PasswordResetCode,
         now: datetime,
-    ) -> None:
+    ) -> bool:
+        if getattr(code, "id", None) is not None:
+            result = await db.execute(
+                update(PasswordResetCode)
+                .where(
+                    PasswordResetCode.id == code.id,
+                    PasswordResetCode.verified_at.is_(None),
+                    PasswordResetCode.used_at.is_(None),
+                    PasswordResetCode.is_consumed.is_(False),
+                )
+                .values(verified_at=now)
+            )
+            if getattr(result, "rowcount", 1) == 0:
+                return False
         code.verified_at = now
         await db.flush()
+        return True
 
     async def consume(
         self,

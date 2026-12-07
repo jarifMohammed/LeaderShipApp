@@ -1,10 +1,16 @@
-from sqlalchemy import Column, String, DateTime, Boolean, Integer, JSON, UUID, ForeignKey
+from sqlalchemy import CheckConstraint, Column, String, DateTime, Boolean, Integer, JSON, UUID, ForeignKey
 from sqlalchemy.sql import func
 from app.db.base import Base
 import uuid
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('processing', 'completed', 'failed', 'deleting')",
+            name="ck_documents_status",
+        ),
+    )
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     title = Column(String(255), nullable=False)

@@ -11,6 +11,7 @@ import uuid
 
 from sqlalchemy import select
 
+from app.core.state_machines import transition_summary_status
 from app.db.database import AsyncSessionLocal
 from app.models.coaching_summary import CoachingSummary
 from app.models.coaching_working_state import CoachingWorkingState as WorkingStateRecord
@@ -98,12 +99,13 @@ async def backfill(*, after: uuid.UUID | None, limit: int) -> None:
                     summary_record = CoachingSummary(
                         conversation_id=conversation.id,
                         user_id=conversation.user_id,
+                        generation_status="stale",
                     )
                     db.add(summary_record)
                 for field, value in summary.model_dump().items():
                     setattr(summary_record, field, value)
                 summary_record.source_turn_count = len(user_messages)
-                summary_record.generation_status = "current"
+                transition_summary_status(summary_record, "current")
                 await db.commit()
                 print(f"updated conversation={conversation.id} turns={len(user_messages)}")
             except Exception:

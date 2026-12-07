@@ -7,13 +7,13 @@ import docx
 from app.services.embedding_service import EmbeddingService
 from app.core.vector_store import VectorStore
 from app.core.config import settings
-from app.core.state_machines import transition_document_status
+from app.core.state_machines import DOCUMENT_TRANSITIONS, transition_document_status, validate_transition
 from app.db.session import SessionLocal
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.user import User
 from app.db.database import AsyncSessionLocal
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from datetime import datetime
 from functools import lru_cache
 
@@ -100,8 +100,20 @@ class DocumentService:
                 )
                 db.add(chunk_record)
             
-            # Update document status
+            # Update document status only if still active and processing
             transition_document_status(document, "completed")
+            cas_res = db.execute(
+                update(Document)
+                .where(
+                    Document.id == document.id,
+                    Document.is_active.is_(True),
+                    Document.status == "processing",
+                )
+                .values(status="completed", chunk_count=len(chunks))
+            )
+            if getattr(cas_res, "rowcount", 1) == 0:
+                db.rollback()
+                raise ValueError("Document was deactivated or deleted while processing")
             document.chunk_count = len(chunks)
             db.commit()
             
@@ -118,9 +130,22 @@ class DocumentService:
             }
             
         except Exception as e:
-            if 'document' in locals() and document is not None:
-                transition_document_status(document, "failed")
-                db.commit()
+            db.rollback()
+            if 'document' in locals() and document is not None and getattr(document, "id", None) is not None:
+                try:
+                    validate_transition("Document", "processing", "failed", DOCUMENT_TRANSITIONS)
+                    db.execute(
+                        update(Document)
+                        .where(
+                            Document.id == document.id,
+                            Document.is_active.is_(True),
+                            Document.status == "processing",
+                        )
+                        .values(status="failed")
+                    )
+                    db.commit()
+                except Exception:
+                    db.rollback()
             raise e
         finally:
             db.close()

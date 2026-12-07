@@ -18,7 +18,8 @@ import logging
 from typing import Callable, Optional, Set
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from app.db.database import AsyncSessionLocal
 from app.models.processed_event import ProcessedEvent
 
@@ -38,6 +39,7 @@ class EventDeduplicator:
         self.ttl_seconds = ttl_seconds
         self.in_progress_ttl_seconds = max(1, in_progress_ttl_seconds)
         self._in_memory_processed: Set[str] = set()
+        self._in_memory_in_progress: Set[str] = set()
 
     async def _get_redis(self):
         try:
@@ -76,8 +78,8 @@ class EventDeduplicator:
         redis_key = f"idemp:{handler_name}:{event_id}"
 
         # 1. Fast in-memory check
-        if composite_key in self._in_memory_processed:
-            logger.info("Event %s already processed by %s (in-memory)", event_id, handler_name)
+        if composite_key in self._in_memory_processed or composite_key in self._in_memory_in_progress:
+            logger.info("Event %s already in-progress or processed by %s (in-memory)", event_id, handler_name)
             yield False
             return
 
@@ -102,16 +104,38 @@ class EventDeduplicator:
             except Exception as e:
                 logger.warning("Redis idempotency check failed: %s; falling back to DB", e)
 
-        # 2. Durable Database Check
+        # 2. Durable Database Check / Upfront Atomic Claim when Redis lock is absent
+        db_claimed = False
         db_already_processed = False
-        try:
-            async with AsyncSessionLocal() as session:
-                stmt = select(ProcessedEvent).where(ProcessedEvent.id == composite_key)
-                res = await session.execute(stmt)
-                if res.scalar_one_or_none() is not None:
-                    db_already_processed = True
-        except Exception as e:
-            logger.warning("DB idempotency check failed: %s", e)
+        if not redis_locked:
+            try:
+                async with AsyncSessionLocal() as session:
+                    session.add(
+                        ProcessedEvent(
+                            id=composite_key,
+                            event_id=event_id,
+                            handler_name=handler_name,
+                        )
+                    )
+                    await session.commit()
+                    db_claimed = True
+            except IntegrityError:
+                logger.info("Event %s already claimed or processed by %s (database)", event_id, handler_name)
+                if redis_client:
+                    await self._close_redis(redis_client)
+                yield False
+                return
+            except Exception as e:
+                logger.warning("DB idempotency claim unavailable (%s); using in-memory guard", e)
+        else:
+            try:
+                async with AsyncSessionLocal() as session:
+                    stmt = select(ProcessedEvent).where(ProcessedEvent.id == composite_key)
+                    res = await session.execute(stmt)
+                    if res.scalar_one_or_none() is not None:
+                        db_already_processed = True
+            except Exception as e:
+                logger.warning("DB idempotency check failed: %s", e)
 
         if db_already_processed:
             logger.info("Event %s already processed by %s (database)", event_id, handler_name)
@@ -125,11 +149,22 @@ class EventDeduplicator:
             return
 
         # 3. Proceed with processing
+        self._in_memory_in_progress.add(composite_key)
         success = False
         try:
             yield True
             success = True
         except Exception:
+            # Release DB upfront claim if handler failed so retries remain possible
+            if db_claimed:
+                try:
+                    async with AsyncSessionLocal() as session:
+                        await session.execute(
+                            delete(ProcessedEvent).where(ProcessedEvent.id == composite_key)
+                        )
+                        await session.commit()
+                except Exception as e:
+                    logger.warning("Failed to release DB idempotency claim on error: %s", e)
             # Release Redis lock only if we still own this fenced lease
             if redis_client and redis_locked:
                 try:
@@ -138,21 +173,23 @@ class EventDeduplicator:
                     pass
             raise
         finally:
+            self._in_memory_in_progress.discard(composite_key)
             if success:
                 self._in_memory_processed.add(composite_key)
 
-                # Persist durable record first, then promote Redis lease to completed
-                try:
-                    async with AsyncSessionLocal() as session:
-                        processed_record = ProcessedEvent(
-                            id=composite_key,
-                            event_id=event_id,
-                            handler_name=handler_name,
-                        )
-                        session.add(processed_record)
-                        await session.commit()
-                except Exception as e:
-                    logger.warning("Failed to record processed_event in DB: %s", e)
+                # Persist durable record if not already claimed upfront, then promote Redis lease
+                if not db_claimed:
+                    try:
+                        async with AsyncSessionLocal() as session:
+                            processed_record = ProcessedEvent(
+                                id=composite_key,
+                                event_id=event_id,
+                                handler_name=handler_name,
+                            )
+                            session.add(processed_record)
+                            await session.commit()
+                    except Exception as e:
+                        logger.warning("Failed to record processed_event in DB: %s", e)
 
                 if redis_client and redis_locked:
                     try:
