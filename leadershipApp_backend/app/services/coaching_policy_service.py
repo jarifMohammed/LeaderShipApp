@@ -449,7 +449,7 @@ class CoachingPolicyService:
         if (decision.interaction_assessment
                 and decision.interaction_assessment.usefulness == "possibly_unhelpful"):
             feedback_guidance += (
-                " The usefulness of Jess's last direction is uncertain. Check tentatively "
+                " The usefulness of Muse's last direction is uncertain. Check tentatively "
                 "what would help now or invite correction; do not label the client disengaged "
                 "or interpret acknowledgment as agreement or commitment."
             )

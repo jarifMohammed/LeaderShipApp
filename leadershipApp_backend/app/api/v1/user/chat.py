@@ -90,7 +90,7 @@ async def chat(
     if not acquired:
         raise HTTPException(
             status_code=409,
-            detail="Jess is still responding to your previous message.",
+            detail="Muse is still responding to your previous message.",
         )
 
     if request.stream:

@@ -52,7 +52,7 @@ class ProductionHardeningTests(unittest.IsolatedAsyncioTestCase):
                 await chat(request=req, current_user=self.user)
 
             self.assertEqual(ctx.exception.status_code, 409)
-            self.assertIn("Jess is still responding to your previous message", ctx.exception.detail)
+            self.assertIn("Muse is still responding to your previous message", ctx.exception.detail)
         finally:
             await existing_lock.release()
 
@@ -112,7 +112,7 @@ class ProductionHardeningTests(unittest.IsolatedAsyncioTestCase):
         loader = get_prompt_loader()
         system_prompt = loader.render("socratic_coach_system.jinja2")
 
-        self.assertIn("You are Jess", system_prompt)
+        self.assertIn("You are Muse", system_prompt)
         self.assertIn("NON-DIRECTIVE SOCRATIC CONTRACT", system_prompt)
         self.assertIn("GROW (Goal, Reality, Options, Will)", system_prompt)
 

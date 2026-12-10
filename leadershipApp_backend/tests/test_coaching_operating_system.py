@@ -385,7 +385,7 @@ class ClientDocumentScenarioTests(unittest.TestCase):
         )
         repair_policy = CoachingPolicyService.build_response_policy(
             CoachingWorkingState(
-                reported_facts=["The client says Jess's earlier framing caused harm."],
+                reported_facts=["The client says Muse's earlier framing caused harm."],
                 coaching_stage="reflection",
                 next_coaching_move="reflect",
                 client_response_to_last_move="corrected",

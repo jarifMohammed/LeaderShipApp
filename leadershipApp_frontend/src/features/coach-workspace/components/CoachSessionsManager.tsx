@@ -237,7 +237,7 @@ export function CoachSessionsManager({ userId }: { userId: string | number }) {
               <UploadCloud className="mx-auto size-10 text-slate-300 mb-3" />
               <p className="text-sm font-medium text-slate-700">No human coaching sessions uploaded yet</p>
               <p className="text-xs text-slate-500 mt-1">
-                Upload session audio recordings or notes to enrich Jess with 360° human coaching continuity.
+                Upload session audio recordings or notes to enrich Muse with 360° human coaching continuity.
               </p>
             </div>
           ) : (

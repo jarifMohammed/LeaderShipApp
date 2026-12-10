@@ -9,7 +9,7 @@ describe("CoachingConversation", () => {
     jest.resetAllMocks();
   });
 
-  it("shows a status-only composer while Jess prepares a response and restores the retained draft", () => {
+  it("shows a status-only composer while Muse prepares a response and restores the retained draft", () => {
     const onStopGenerating = jest.fn();
 
     const { rerender } = render(
@@ -54,7 +54,7 @@ describe("CoachingConversation", () => {
       screen.getByRole("region", { name: "Leading Through Change" }),
     ).toHaveClass("coaching-panel-processing");
     expect(
-      screen.getByText("Jess is preparing your response…"),
+      screen.getByText("Muse is preparing your response…"),
     ).toBeInTheDocument();
     const stopButton = screen.getByRole("button", {
       name: "Stop generating",

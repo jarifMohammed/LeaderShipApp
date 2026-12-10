@@ -37,7 +37,7 @@ class ContextualJudgmentTests(unittest.TestCase):
             "client_response_to_last_move": "refined",
             "transition_basis": ["tested_understanding", "user_owned_outcome"],
             "interaction_assessment": {"usefulness": "possibly_unhelpful",
-                "observation": "The client is uncertain after Jess supplied several directions",
+                "observation": "The client is uncertain after Muse supplied several directions",
                 "evidence": {"source": "current_message", "excerpt": "Where do I start?"}},
         })
         decision = CoachingPolicyService.enforce(state)

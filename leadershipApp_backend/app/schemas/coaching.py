@@ -297,7 +297,7 @@ class CoachingTurnAssessment(BaseModel):
     transition_basis: list[TransitionBasis] = Field(..., max_length=9)
     client_generation: ClientGeneration
     knowledge_gap_observed: bool = Field(description="Specific relevant knowledge the client lacks; not uncertainty about their feelings, goals, or situation")
-    user_owned_outcome: bool = Field(description="An outcome or experiment the client chooses in their own words; not acceptance of Jess's suggestion")
+    user_owned_outcome: bool = Field(description="An outcome or experiment the client chooses in their own words; not acceptance of Muse's suggestion")
     tested_understanding: bool = Field(description="Shared understanding supported explicitly, demonstrated naturally, or retained without material contradiction; never merely acknowledgment. No mandatory confirmation question.")
     transition_evidence_ids: list[str] = Field(max_length=3)
     requested_support: RequestedSupport = Field(default="none",

@@ -409,7 +409,7 @@ export function CoachingSidebar({
         <DialogContent className="coaching-account-dialog sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Account</DialogTitle>
-            <DialogDescription>Your Jess Mode account.</DialogDescription>
+            <DialogDescription>Your Muse Mode account.</DialogDescription>
           </DialogHeader>
           <dl className="space-y-4 my-4">
             <div className="flex justify-between items-center border-b pb-2">

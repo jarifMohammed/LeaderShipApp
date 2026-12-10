@@ -133,7 +133,7 @@ export function AdminChatInspector({ userId }: { userId: string | number }) {
                       {isAssistant ? (
                         <>
                           <Bot className="size-3.5 text-[#023337]" />
-                          Jess (AI Coach)
+                          Muse (AI Coach)
                         </>
                       ) : (
                         <>

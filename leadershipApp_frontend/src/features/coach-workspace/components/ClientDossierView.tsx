@@ -178,7 +178,7 @@ export function ClientDossierView({ userId }: { userId: string | number }) {
           <CardContent>
             <p className="text-sm leading-relaxed text-slate-700 whitespace-pre-wrap">
               {profile?.executive_summary ||
-                "No executive dossier generated yet. As the client chats with Jess or human coaching session transcripts are uploaded, longitudinal facts will automatically compile here."}
+                "No executive dossier generated yet. As the client chats with Muse or human coaching session transcripts are uploaded, longitudinal facts will automatically compile here."}
             </p>
           </CardContent>
         </Card>

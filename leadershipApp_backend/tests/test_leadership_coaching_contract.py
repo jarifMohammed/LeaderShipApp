@@ -17,10 +17,10 @@ class LeadershipCoachingContractTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             ChatRequest(message=" \n\t ")
 
-    def test_jess_prompt_defines_hybrid_coaching_and_safety_boundaries(self):
+    def test_muse_prompt_defines_hybrid_coaching_and_safety_boundaries(self):
         prompt = LEADERSHIP_COACH_SYSTEM_PROMPT.lower()
 
-        self.assertIn("jess", prompt)
+        self.assertIn("muse", prompt)
         self.assertIn("one focused question", prompt)
         self.assertIn("practical next step", prompt)
         self.assertIn("server-provided coaching policy", prompt)

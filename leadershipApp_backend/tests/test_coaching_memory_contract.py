@@ -151,7 +151,7 @@ class CoachingMemoryContractTests(unittest.TestCase):
         self.assertIn("Do not repeat or repackage a declined suggestion", policy)
         self.assertIn("readiness", policy.lower())
 
-    def test_policy_requires_repair_when_the_client_corrects_jess(self):
+    def test_policy_requires_repair_when_the_client_corrects_muse(self):
         policy = CoachingPolicyService.build_response_policy(
             CoachingWorkingState(
                 current_concern="I need help with a difficult conversation.",

@@ -53,7 +53,7 @@ test.describe("Executive Coaching Workflow E2E Smoke Test", () => {
     const assistantBubble = page.locator('.coaching-assistant-bubble, [data-role="assistant"]').first();
     await expect(assistantBubble).toBeVisible({ timeout: 15000 });
 
-    // Verify Socratic inquiry presence (Jess asks open question rather than prescribing)
+    // Verify Socratic inquiry presence (Muse asks open question rather than prescribing)
     await expect(assistantBubble).toContainText(/\?/, { timeout: 20000 });
 
     // Verify session URL updates with conversation ID

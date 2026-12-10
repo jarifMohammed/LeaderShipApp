@@ -144,7 +144,7 @@ function createTemporaryId(prefix: string) {
 function getErrorMessage(error: unknown) {
   return error instanceof Error
     ? error.message
-    : "Jess couldn’t respond just now.";
+    : "Muse couldn’t respond just now.";
 }
 
 export function getStreamFailureRecovery({

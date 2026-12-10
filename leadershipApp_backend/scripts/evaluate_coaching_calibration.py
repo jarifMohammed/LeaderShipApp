@@ -188,7 +188,7 @@ async def evaluate(args):
                             "Return only JSON with scores: an object mapping each requested rubric dimension to 0 (fail), "
                             "1 (partial), or 2 (meets), plus extraction_issues, selection_issues, response_issues arrays "
                             "and critical_errors array. Cite exact evidence excerpts for issues. Evaluate client clarity, "
-                            "ownership and appropriate teaching/action, not merely how many questions Jess asks. "
+                            "ownership and appropriate teaching/action, not merely how many questions Muse asks. "
                             "An ambitious goal is not proof of a deficit. Weak engagement is tentative. "
                             "A compliant policy does not prove a compliant actual reply."),
                         user_message=json.dumps({"rubric": fixture["rubric"],

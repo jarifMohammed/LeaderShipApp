@@ -49,7 +49,7 @@ function getStreamStatus(submissionState: SubmissionState) {
   }
 
   if (submissionState.status === "streaming") {
-    return "Jess is responding…";
+    return "Muse is responding…";
   }
 
   return "";
@@ -140,8 +140,8 @@ export function CoachingConversation({
   const isPreparingResponse = isStreaming && !hasStreamingContent;
 
   const composerStatus = isPreparingResponse
-    ? "Jess is preparing your response…"
-    : "Jess is responding…";
+    ? "Muse is preparing your response…"
+    : "Muse is responding…";
 
   const shouldShowStreamingMessage =
     Boolean(streamingMessage) && (isStreaming || hasStreamingContent);
@@ -296,7 +296,7 @@ export function CoachingConversation({
       className={`coaching-panel${
         hasActiveConversation ? " coaching-panel-conversation" : ""
       }${isStreaming ? " coaching-panel-processing" : ""}`}
-      aria-labelledby="jess-mode-title"
+      aria-labelledby="muse-mode-title"
     >
       <div aria-atomic="true" className="sr-only" role="status">
         {statusText}
@@ -307,7 +307,7 @@ export function CoachingConversation({
           <header className="coaching-thread-header coaching-reading-column">
             <p>Leadership coaching session</p>
 
-            <h1 id="jess-mode-title">{activeTitle}</h1>
+            <h1 id="muse-mode-title">{activeTitle}</h1>
           </header>
 
           <div className="coaching-reading-column coaching-log-wrap">
@@ -354,7 +354,7 @@ export function CoachingConversation({
                   key={message.id}
                 >
                   {message.role === "assistant" ? (
-                    <span className="coaching-message-author">Jess</span>
+                    <span className="coaching-message-author">Muse</span>
                   ) : null}
 
                   {message.role === "assistant" ? (
@@ -373,7 +373,7 @@ export function CoachingConversation({
                   aria-live="off"
                   className="coaching-message coaching-message-assistant coaching-message-streaming"
                 >
-                  <span className="coaching-message-author">Jess</span>
+                  <span className="coaching-message-author">Muse</span>
 
                   {isPreparingResponse ? (
                     <ResponsePreparation
@@ -414,13 +414,13 @@ export function CoachingConversation({
       >
         {!hasActiveConversation ? (
           <div className="coaching-intro coaching-intro-new">
-            <Badge className="coaching-eyebrow bg-[#ffc338]">Jess Mode</Badge>
+            <Badge className="coaching-eyebrow bg-[#ffc338]">Muse Mode</Badge>
 
             {greetingName ? (
               <p className="coaching-greeting">Welcome back, {greetingName}.</p>
             ) : null}
 
-            <h1 id="jess-mode-title">
+            <h1 id="muse-mode-title">
               What leadership challenge are you working through?
             </h1>
 
