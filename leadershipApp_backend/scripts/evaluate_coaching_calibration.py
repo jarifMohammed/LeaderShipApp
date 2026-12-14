@@ -37,7 +37,8 @@ async def evaluate(args):
     if not 1 <= args.repeats <= 3 or not scenarios:
         raise ValueError("Choose one to three repeats and at least one known scenario")
     report = {
-        "model": settings.LLM_MODEL, "temperature": settings.LLM_TEMPERATURE,
+        "provider": settings.resolved_llm_provider,
+        "model": settings.resolved_llm_model, "temperature": settings.LLM_TEMPERATURE,
         "code_root": str(args.code_root), "live": args.live, "human_acceptance": "pending",
         "system_prompt_hash": hashlib.sha256(LEADERSHIP_COACH_SYSTEM_PROMPT.encode()).hexdigest(),
         "source_hashes": {str(path): hashlib.sha256((args.code_root / path).read_bytes()).hexdigest()
@@ -57,11 +58,8 @@ async def evaluate(args):
         save()
         return True
 
-    llm = LLMService()
-    from langchain_openai import ChatOpenAI
-    llm.llm = ChatOpenAI(model=settings.LLM_MODEL, temperature=settings.LLM_TEMPERATURE,
-                        max_tokens=settings.MAX_TOKENS, openai_api_key=settings.OPENAI_API_KEY,
-                        timeout=25, max_retries=0)
+    llm = LLMService(timeout=25, max_retries=0)
+    _ = llm.llm
     try:
         encoder = tiktoken.get_encoding("cl100k_base")
     except Exception:

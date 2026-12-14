@@ -193,7 +193,7 @@ class LLMEvalRunner:
         return OverallEvalReport(
             timestamp=datetime.now(timezone.utc).isoformat(),
             mode=self.mode,
-            model=settings.LLM_MODEL,
+            model=settings.resolved_llm_model,
             total_scenarios=total,
             passed_scenarios=passed_count,
             pass_rate=pass_rate,

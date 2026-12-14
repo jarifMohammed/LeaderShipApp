@@ -62,11 +62,24 @@ services:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/leadership_app
       REDIS_URL: redis://redis:6379/0
       VECTOR_DB_URL: http://qdrant:6333
-      SECRET_KEY: leadership-app-development-secret-key-32-chars-long
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-test-openai-key}
-      ALLOWED_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000","http://web:3000"]'
+      HF_HOME: /opt/hf_cache
+      SECRET_KEY: ${SECRET_KEY:-leadership-app-development-secret-key-32-chars-long}
+      LLM_PROVIDER: ${LLM_PROVIDER:-claude}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-5}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1}
+      LLM_MODEL: ${LLM_MODEL:-}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000","http://web:3000"]}
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - uploads_data:/app/uploads
     depends_on:
       db:
         condition: service_healthy
@@ -92,10 +105,18 @@ services:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/leadership_app
       REDIS_URL: redis://redis:6379/0
       VECTOR_DB_URL: http://qdrant:6333
-      SECRET_KEY: leadership-app-development-secret-key-32-chars-long
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-test-openai-key}
+      HF_HOME: /opt/hf_cache
+      SECRET_KEY: ${SECRET_KEY:-leadership-app-development-secret-key-32-chars-long}
+      LLM_PROVIDER: ${LLM_PROVIDER:-claude}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-5}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1}
+      LLM_MODEL: ${LLM_MODEL:-}
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - uploads_data:/app/uploads
     depends_on:
       api:
         condition: service_healthy
@@ -108,15 +129,17 @@ services:
     build:
       context: ./leadershipApp_frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
     container_name: leadership-web
     restart: unless-stopped
     ports:
       - "3000:3000"
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
       INTERNAL_API_URL: http://api:8000/api/v1
-      NEXTAUTH_URL: http://localhost:3000
-      NEXTAUTH_SECRET: leadership-app-frontend-secret-key-32-chars-long
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-leadership-app-frontend-secret-key-32-chars-long}
       NODE_ENV: production
     depends_on:
       api:
@@ -132,4 +155,5 @@ volumes:
   db_data:
   redis_data:
   qdrant_data:
+  uploads_data:
 

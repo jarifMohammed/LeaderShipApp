@@ -48,9 +48,13 @@ class Settings(BaseSettings):
     TOP_K_RETRIEVAL: int = 10
     SIMILARITY_THRESHOLD: float = 0.45
 
-    # LLM Settings
+    # LLM Settings (switch providers cleanly with LLM_PROVIDER=claude|openai)
+    LLM_PROVIDER: str = "claude"
+    ANTHROPIC_API_KEY: str = os.getenv("ANTHROPIC_API_KEY", "")
+    CLAUDE_MODEL: str = "claude-sonnet-4-5"
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
-    LLM_MODEL: str = "gpt-4.1"
+    OPENAI_MODEL: str = "gpt-4.1"
+    LLM_MODEL: str = ""
     LLM_TEMPERATURE: float = 0.3
     MAX_TOKENS: int = 2048
 
@@ -67,5 +71,24 @@ class Settings(BaseSettings):
 
     class Config:
         env_file = ".env"
+
+    @property
+    def resolved_llm_provider(self) -> str:
+        raw = (self.LLM_PROVIDER or "claude").strip().lower()
+        if raw in {"claude", "anthropic"}:
+            return "claude"
+        if raw in {"openai", "gpt"}:
+            return "openai"
+        raise ValueError(f"Unsupported LLM_PROVIDER '{self.LLM_PROVIDER}'. Choose 'claude' or 'openai'.")
+
+    @property
+    def resolved_llm_model(self) -> str:
+        explicit = (self.LLM_MODEL or "").strip()
+        if explicit:
+            return explicit
+        if self.resolved_llm_provider == "claude":
+            return self.CLAUDE_MODEL
+        return self.OPENAI_MODEL
+
 
 settings = Settings()

@@ -415,7 +415,8 @@ class WorkflowNodes:
         state["metadata"]["next_coaching_move"] = decision.next_coaching_move
         state["decision_trace"] = {
             "version": "calibration-5",
-            "model": settings.LLM_MODEL,
+            "provider": settings.resolved_llm_provider,
+            "model": settings.resolved_llm_model,
             "system_prompt_hash": hashlib.sha256(LEADERSHIP_COACH_SYSTEM_PROMPT.encode()).hexdigest()[:16],
             "working_state_prompt_hash": hashlib.sha256(EVIDENCE_EXTRACTION_PROMPT.encode()).hexdigest()[:16],
             "assessment_prompt_hash": hashlib.sha256(TURN_ASSESSMENT_PROMPT.encode()).hexdigest()[:16],
@@ -601,7 +602,7 @@ class WorkflowNodes:
         prompt_text = f"{LEADERSHIP_COACH_SYSTEM_PROMPT}\n{message}\n{context}\n{coaching_policy}"
         approx_prompt_tokens = max(20, int(len(prompt_text) / 4))
         trace.record_usage(
-            model_name=getattr(settings, "LLM_MODEL", "gpt-4o"),
+            model_name=settings.resolved_llm_model,
             prompt_tokens=approx_prompt_tokens,
             completion_tokens=approx_tokens,
         )
@@ -652,7 +653,7 @@ class WorkflowNodes:
         prompt_text = f"{LEADERSHIP_COACH_SYSTEM_PROMPT}\n{message}\n{context}\n{coaching_policy}"
         approx_prompt_tokens = max(20, int(len(prompt_text) / 4))
         trace.record_usage(
-            model_name=getattr(settings, "LLM_MODEL", "gpt-4o"),
+            model_name=settings.resolved_llm_model,
             prompt_tokens=approx_prompt_tokens,
             completion_tokens=approx_tokens,
         )
@@ -867,7 +868,7 @@ class ChatWorkflow:
                 tokens_generated=len(refusal_response.split()),
             )
             trace.record_usage(
-                model_name="gpt-4o-mini",
+                model_name=settings.resolved_llm_model,
                 prompt_tokens=max(10, int(len(message) / 4)),
                 completion_tokens=len(refusal_response.split()),
             )
@@ -959,7 +960,7 @@ class ChatWorkflow:
                 tokens_generated=len(refusal.split()),
             )
             trace.record_usage(
-                model_name="gpt-4o-mini",
+                model_name=settings.resolved_llm_model,
                 prompt_tokens=max(10, int(len(message) / 4)),
                 completion_tokens=len(refusal.split()),
             )

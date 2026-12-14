@@ -80,7 +80,8 @@ async def get_observability_summary(
         telemetry = diagnostics.get("telemetry") or {}
         usage = telemetry.get("usage") or {}
 
-        model_name = usage.get("model_name") or "gpt-4o"
+        from app.core.config import settings
+        model_name = usage.get("model_name") or settings.resolved_llm_model
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         completion_tokens = int(usage.get("completion_tokens") or 0)
         tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))

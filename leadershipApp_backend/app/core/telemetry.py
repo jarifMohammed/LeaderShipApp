@@ -11,6 +11,46 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger("app.telemetry")
 
 MODEL_PRICING: Dict[str, Dict[str, float]] = {
+    "claude-sonnet-4-5": {
+        "input_per_million": 3.00,
+        "output_per_million": 15.00,
+    },
+    "claude-sonnet-4-0": {
+        "input_per_million": 3.00,
+        "output_per_million": 15.00,
+    },
+    "claude-3-7-sonnet": {
+        "input_per_million": 3.00,
+        "output_per_million": 15.00,
+    },
+    "claude-3-5-sonnet": {
+        "input_per_million": 3.00,
+        "output_per_million": 15.00,
+    },
+    "claude-haiku-4-5": {
+        "input_per_million": 1.00,
+        "output_per_million": 5.00,
+    },
+    "claude-3-5-haiku": {
+        "input_per_million": 0.80,
+        "output_per_million": 4.00,
+    },
+    "claude-opus-4-5": {
+        "input_per_million": 5.00,
+        "output_per_million": 25.00,
+    },
+    "claude-opus-4-1": {
+        "input_per_million": 15.00,
+        "output_per_million": 75.00,
+    },
+    "gpt-4.1": {
+        "input_per_million": 2.00,
+        "output_per_million": 8.00,
+    },
+    "gpt-4.1-mini": {
+        "input_per_million": 0.40,
+        "output_per_million": 1.60,
+    },
     "gpt-4o": {
         "input_per_million": 2.50,
         "output_per_million": 10.00,
@@ -31,9 +71,18 @@ MODEL_PRICING: Dict[str, Dict[str, float]] = {
 }
 
 DEFAULT_MODEL_PRICING: Dict[str, float] = {
-    "input_per_million": 2.50,
-    "output_per_million": 10.00,
+    "input_per_million": 3.00,
+    "output_per_million": 15.00,
 }
+
+
+def _resolve_model_pricing(norm_name: str) -> Dict[str, float]:
+    if norm_name in MODEL_PRICING:
+        return MODEL_PRICING[norm_name]
+    for prefix in sorted(MODEL_PRICING.keys(), key=len, reverse=True):
+        if norm_name.startswith(prefix):
+            return MODEL_PRICING[prefix]
+    return DEFAULT_MODEL_PRICING
 
 
 def calculate_model_cost(
@@ -43,8 +92,8 @@ def calculate_model_cost(
     audio_seconds: float = 0.0,
 ) -> float:
     """Calculates deterministic USD cost rounded to 6 decimal places."""
-    norm_name = (model_name or "gpt-4o").lower().strip()
-    pricing = MODEL_PRICING.get(norm_name, DEFAULT_MODEL_PRICING)
+    norm_name = (model_name or "claude-sonnet-4-5").lower().strip()
+    pricing = _resolve_model_pricing(norm_name)
     input_rate = pricing.get("input_per_million", DEFAULT_MODEL_PRICING["input_per_million"])
     output_rate = pricing.get("output_per_million", DEFAULT_MODEL_PRICING["output_per_million"])
     per_minute_rate = pricing.get("per_minute", 0.0)

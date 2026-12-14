@@ -121,11 +121,9 @@ async def verify(url: str, output: Path, serve_port: int = 0, live_model: bool =
 
         class LiveLLM(LLMService):
             def __init__(self):
-                from app.core.config import settings
-                from langchain_openai import ChatOpenAI
                 import tiktoken
-                self.llm = ChatOpenAI(model=settings.LLM_MODEL, temperature=settings.LLM_TEMPERATURE,
-                    max_tokens=settings.MAX_TOKENS, openai_api_key=settings.OPENAI_API_KEY, timeout=25, max_retries=0)
+                super().__init__(timeout=25, max_retries=0)
+                _ = self.llm
                 self.encoder = tiktoken.get_encoding("cl100k_base")
                 self.calls = 0
                 self.reserved_tokens = 0
@@ -277,7 +275,7 @@ async def verify(url: str, output: Path, serve_port: int = 0, live_model: bool =
     assert not {"focus_assessment", "interaction_assessment", "inquiry_assessment", "action_updates", "requested_support", "support_action_id", "progress_assessment", "support_assessment"} & persisted.state.keys()
     checks["state_resume"] = True
     from app.core.config import settings
-    output.write_text(json.dumps({"checks": checks, "external_model": settings.LLM_MODEL if live_model else "doubled",
+    output.write_text(json.dumps({"checks": checks, "external_model": settings.resolved_llm_model if live_model else "doubled",
                                  "production_database": "untouched", "timings": timings,
                                  "working_state": persisted.state, "summary_results": summary_results,
                                  "model_budget": {"calls": nodes.llm_service.calls, "reserved_tokens": nodes.llm_service.reserved_tokens} if live_model else None}, indent=2))
