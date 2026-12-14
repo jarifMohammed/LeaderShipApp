@@ -19,6 +19,11 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
+# Pre-download embedding model so runtime local_files_only=True succeeds offline
+ENV HF_HOME=/opt/hf_cache
+RUN mkdir -p /opt/hf_cache && \
+    python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
+
 # Stage 2: Production runner stage
 FROM python:3.12-slim AS runner
 
@@ -26,7 +31,8 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/opt/venv/bin:$PATH"
+    PATH="/opt/venv/bin:$PATH" \
+    HF_HOME=/opt/hf_cache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
@@ -38,11 +44,12 @@ RUN groupadd --gid 10001 appgroup && \
     useradd --uid 10001 --gid appgroup --shell /bin/bash --create-home appuser
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder --chown=appuser:appgroup /opt/hf_cache /opt/hf_cache
 
-COPY . .
+COPY --chown=appuser:appgroup . .
 
-# Grant permissions to non-root user
-RUN chown -R appuser:appgroup /app
+RUN mkdir -p /app/uploads/documents /app/uploads/coach_sessions && \
+    chown -R appuser:appgroup /app/uploads
 
 USER appuser
 

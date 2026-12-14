@@ -170,6 +170,13 @@ async def main() -> None:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    from app.services.embedding_service import preload_embedding_model
+    from app.workers.coaching_workers import CoachingEventConsumers
+
+    preload_embedding_model()
+    consumers = CoachingEventConsumers()
+    await consumers.register_handlers()
+
     daemon = OutboxDaemon()
     loop = asyncio.get_running_loop()
     setup_signal_handlers(daemon, loop)
